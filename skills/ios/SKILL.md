@@ -19,12 +19,12 @@ After a JS/TS edit, check the changed control with `pomekit expect id:title --la
 
 ## Look and act
 
-- `pomekit see` is the screen as text, each element with a ref. Every action answers with the screen after it settled, so don't look twice.
+- `pomekit see` is the screen as text, each element with a ref. An action can return while the previous screen is still visible. For a transition, wait for an identifier unique to the destination. A substring can also match the button you just tapped.
 - Targets: `@e12` (a ref from the current screen), `"Label"`, `id:TESTID`. Give the controls you add a `testID` / `accessibilityIdentifier`.
 - `tap`, `long-press`, `type "text" [--submit]`, `fill "Email=a@b.c" "Password=x" --submit-tap "Sign in"`, `set-value "Volume" 75%`, `swipe up|down|left|right|back`, `scroll-to "Label"`, `drag FROM TO`, `press home`, `open myapp://settings`.
 - `--after diff` on an action prints only what changed.
 - Check, don't eyeball: `pomekit expect "Total" --contains "42" --timeout 5`, `pomekit wait-for "Saved"`, `pomekit wait-for "Spinner" --gone`. Exit code 1 when it isn't so.
-- `pomekit shot x.png` for what text can't tell: layout, colour, images. Use `pomekit shot x.png --marks` for a full-resolution image labeled with refs. Inspect the image for contrast and layout even when assertions pass.
+- `pomekit see --shot x.png` captures text and pixels concurrently. During a transition they can come from different frames. After a destination assertion use `pomekit x wait still 5` on a static screen, then check the screenshot. Use `pomekit shot x.png` for pixels alone. Use `pomekit shot x.png --marks` for a full-resolution image labeled with refs. Inspect the image for contrast and layout even when assertions pass.
 - `pomekit record x.mp4 6 &`, act, `wait`: for anything that moves.
 - `pomekit x ax-audit`: missing labels, small targets, contrast, clipped text.
 

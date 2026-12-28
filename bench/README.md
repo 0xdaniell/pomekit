@@ -11,6 +11,33 @@ Run `python3 bench/capture.py` after setup. It warms both paths on one stationar
 
 These are exploratory shared-host runs while installing build tools. The raw data includes load averages. Memory pressure prevented the first attempt at the repeat from starting a phone. The repeat above ran after recovery. Admission now waits briefly for a transient stall to pass before checking resources again.
 
+## Concurrent phones on x86Sim 0.22.2
+
+Run `python3 bench/fleet.py 1 2 4 --soak 60 --out /tmp/fleet.json` after setup. [Raw results](results/pomekit-fleet.json) from a shared 20-core Intel Core Ultra 7 265 with integrated graphics, rootless Docker, iOS 27.2 and the default service profile. Exploratory run at 1206 × 2622 pixels. The one-minute load average ranged from 5.3 to 8.6. This run did not isolate the effect of a backend upgrade.
+
+| Phones | Settings task | MiB per phone | Idle cores | Moving cores | New frames/s | Tap to pixels | Taps seen |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 6.1 s | 1799 | 0.17 | 1.1 | 58.5 | 32 ms | 10/10 |
+| 2 | 5.6 s | 1968 | 0.25 | 2.0 | 59.9 | 41.5 ms | 20/20 |
+| 4 | 5.9 s | 2036 | 0.43 | 4.1 | 53.8 | 63.0 ms | 40/40 |
+
+The Settings task opens About, verifies the iOS version and captures the screen. Memory is sampled afterwards and excludes reclaimable file cache. CPU counts are totals across phones. Moving cores, frame rate and tap latency come from GlassBench. Frame rate counts newly rendered frames. Task time, memory, frame rate and median tap latency are medians across phones. [Measurement code](frames.py) decodes a frame counter and a tap marker from the actual pixels.
+
+Phones booted one at a time in 5.1–5.9 seconds. During the final minute with four moving apps, median frame rates per window ranged from 52.8 to 53.5 fps. The first attempt stopped before the first home screen when launchd_sim exited on signal 11. PomeKit now reports that startup failure and retries it once. The successful run was separate. Longer sessions and more phones remain sensitive to host pressure.
+
+## Cached Expo launch
+
+[Eight interleaved starts](results/metro.json) of the same debug build on x86Sim 0.22.2 took a median of **18.59 s** with a sequential start and **16.08 s** with Metro preparation overlapping the phone boot. The timer covered the entire `pomekit run` command through readable app content. This was one private app on a shared host, with a one-minute load average of 6.4–8.1 at launch. The sample is too small to predict another project's speedup.
+
+To repeat on your own Expo app, populate its native cache once. Use a disposable checkout and two copies of this CLI. In the sequential copy of `cmd_run`, replace the three lines starting at `server = pool.submit(prepare_metro, c)` with these two lines, at the same indentation.
+
+```python
+up.result()
+phone.link(8081, prepare_metro(c))
+```
+
+Use the unmodified CLI for the overlapping case. Alternate in the order in the data file. Start with a fresh phone and no Metro container for the checkout on every trial. After each run, confirm native reuse and an app-specific label in the returned screen. Run `pomekit down` and let Metro exit before the next trial. Keep the native, JavaScript and filesystem caches warm for both paths.
+
 ## Historical baseline
 
 The historical results below are shared-host observations from 28 December 2026 on a 20-core Intel Core Ultra 7 265 with integrated graphics, 60.9 GiB RAM, a compressed SSD filesystem and rootless Docker. The pre-release implementation used x86Sim 0.22.1, Xcode 27.3's SDK and iOS 27.2 (24B8117). Count and workload matter more than the best single number. Use an idle machine and interleave alternatives for controlled comparisons.

@@ -1,0 +1,119 @@
+{
+ "slim": false,
+ "rows": [
+  {
+   "phones": 1,
+   "idle_cpu_cores": 0.17,
+   "correct": 1,
+   "work_median_s": 6.1,
+   "work_max_s": 6.1,
+   "wrong": [],
+   "memory_median_mb": 1799,
+   "available_mb": 26325,
+   "load": 7.4,
+   "writable_median_mb": 552.7,
+   "scroll": {
+    "measured": 1,
+    "errors": [],
+    "fps": 58.5,
+    "p95_ms": 18.0,
+    "tap_p50_ms": 32,
+    "tap_p95_ms": 53,
+    "gpu_resident_mb": 235,
+    "fps_min": 58.5,
+    "taps_missed": 0,
+    "taps": 10,
+    "gpu": 0.56,
+    "cpu_cores": 1.1
+   },
+   "took_s": 50,
+   "boot_s": [
+    5.9
+   ]
+  },
+  {
+   "phones": 2,
+   "idle_cpu_cores": 0.25,
+   "correct": 2,
+   "work_median_s": 5.6,
+   "work_max_s": 5.6,
+   "wrong": [],
+   "memory_median_mb": 1968,
+   "available_mb": 25203,
+   "load": 5.9,
+   "writable_median_mb": 572.3,
+   "scroll": {
+    "measured": 2,
+    "errors": [],
+    "fps": 59.9,
+    "p95_ms": 17.5,
+    "tap_p50_ms": 41.5,
+    "tap_p95_ms": 49.0,
+    "gpu_resident_mb": 235.0,
+    "fps_min": 59.8,
+    "taps_missed": 0,
+    "taps": 20,
+    "gpu": 0.68,
+    "cpu_cores": 2.0
+   },
+   "took_s": 50,
+   "boot_s": [
+    5.2
+   ]
+  },
+  {
+   "phones": 4,
+   "idle_cpu_cores": 0.43,
+   "correct": 4,
+   "work_median_s": 5.9,
+   "work_max_s": 6.4,
+   "wrong": [],
+   "memory_median_mb": 2036,
+   "available_mb": 19605,
+   "load": 6.1,
+   "writable_median_mb": 569.2,
+   "scroll": {
+    "measured": 4,
+    "errors": [],
+    "fps": 53.8,
+    "p95_ms": 30.2,
+    "tap_p50_ms": 63.0,
+    "tap_p95_ms": 71.5,
+    "gpu_resident_mb": 235.0,
+    "fps_min": 52.1,
+    "taps_missed": 0,
+    "taps": 40,
+    "gpu": 1.0,
+    "cpu_cores": 4.1,
+    "soak": [
+     {
+      "fps": 53.3,
+      "memory_mb": 2113
+     },
+     {
+      "fps": 53.5,
+      "memory_mb": 2104
+     },
+     {
+      "fps": 52.8,
+      "memory_mb": 2101
+     },
+     {
+      "fps": 52.8,
+      "memory_mb": 2106
+     },
+     {
+      "fps": 52.8,
+      "memory_mb": 2099
+     }
+    ]
+   },
+   "took_s": 113,
+   "boot_s": [
+    5.7,
+    5.1
+   ]
+  }
+ ],
+ "limit": null
+}
