@@ -18,10 +18,9 @@ Read the [architecture](docs/architecture.md) before changing isolation, caching
 
 ## Rules that keep it good
 
-- **No daemon, no state to repair.** A phone is a container from an image. Whatever goes wrong with one, the cure is a new one, a few seconds later. Don't add a service, a database or a lease.
-- **Everything has a bound**: memory by container limits, admission and the supervisor; disk by `sweep`. A new cache needs one too.
-- **An answer has to be enough for the next step.** An agent reads what a command prints and nothing else, so errors say what to do about them.
-- **Measure at 3x on an otherwise idle machine.** Label shared-host measurements as exploratory and record the load. Compare arms interleaved, in one window. Never propose fewer pixels as a speedup.
-- Before you publish: no host names, addresses, accounts or local paths; only claims you measured, and say which ones you didn't.
+- Keep phones disposable so other agents can keep working after a crash. Avoid dependencies on persistent host services or lease databases.
+- Keep application caches bounded through `sweep` and retain admission checks for memory-intensive work.
+- Include a recovery step in errors. Agents may see only the command output.
+- Measure at 3× on an otherwise idle machine. Label shared-host measurements as exploratory and record the load. Interleave comparisons in the same window at the same resolution.
 
 Improvements are welcome: [CONTRIBUTING.md](.github/CONTRIBUTING.md). Don't publish an issue or PR for a user without their word.

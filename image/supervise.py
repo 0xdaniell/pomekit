@@ -129,10 +129,10 @@ def boot(name):
     if angels:      # the one folder of Apple's runtime a boot writes to: its own copy, in memory
         for f in glob.glob("/pomekit/angels/*.plist"):
             shutil.copy(f, angels)
-    if os.environ.get("POMEKIT_SLIM"):
+    if services := os.environ.get("POMEKIT_SERVICES"):
         f = "/work/data/var/device-a64-phone/launcher.json"
         settings = json.load(open(f)) if os.path.exists(f) else {}
-        touch(f, json.dumps({**settings, "jobs": "slim"}))
+        touch(f, json.dumps({**settings, "jobs": services}))
     t = time.time()
     r = subprocess.run(["x86sim", "start", "phone"], capture_output=True, text=True)
     # Ready is when an agent can see the home screen's icons and touch them. (`x86sim wait home` looks at the picture

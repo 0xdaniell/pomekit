@@ -45,10 +45,13 @@ Before setup, `doctor` reports a missing phone image and toolchain. Omit `--xip`
 | Goal | Command |
 |---|---|
 | Open another project | `pomekit run path/to/app` |
+| Try the full service profile | `pomekit -p services run --full` |
 | Rebuild the native app | `pomekit run --force` |
 | Watch or control a phone locally | `pomekit view` |
 | Reach a development server from the phone | `pomekit port 3000` |
 | Record a five-second interaction | `pomekit record flow.mp4 5` |
+| Inspect live threads and resume the app | `pomekit debug --batch -o 'thread list' -o 'process detach'` |
+| Inspect an executable or IPA | `pomekit inspect Sample.ipa` |
 | Sample phone resources | `pomekit profile 10` |
 | Inspect failures | `pomekit logs`, `pomekit logs metro`, `pomekit logs build` |
 | List available SDKs | `pomekit platforms` |

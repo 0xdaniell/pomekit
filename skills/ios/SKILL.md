@@ -50,6 +50,8 @@ Use `pomekit -p NAME COMMAND` (or `POMEKIT_PHONE=NAME`) for another iPhone in th
 
 End yours with `pomekit down` and `pomekit -p NAME down`. A phone idle for 30 minutes ends by itself. Host memory pressure can end one sooner. Use `pomekit save --delete NAME` when you no longer need a saved image. Saved images may include credentials. Never end another agent’s phone or prune shared caches to make room.
 
+For apps that depend on additional services, try `pomekit -p services run --full`. It requests the full upstream job list and widgets. Check the actual behavior in the app. The presence of a process alone cannot verify a Live Activity or widget. Use `pomekit -p services down` afterward.
+
 ## Tests and releases
 
 - `pomekit run --release`: a release build for the Simulator with embedded JavaScript and no Metro. Use it to judge animations. Device signing and real-hardware performance still need separate checks.
@@ -63,5 +65,5 @@ Use a real iPhone to verify remote push from Apple's servers, iCloud, Apple Pay,
 
 - Run `pomekit see --shot /absolute/path.png` for an accessibility snapshot and image together. Check an app-specific element before calling a launch successful.
 - Run `pomekit profile 5` during an interaction for container counters and `pomekit ls --json` for fleet capacity. Full-resolution frame tests live in the repository under `bench/`.
-- Run `pomekit swift test --enable-code-coverage` for Linux package tests and `pomekit test` for iOS tests. Debug a Linux executable with `pomekit tool lldb`.
+- Run `pomekit swift test --enable-code-coverage` for Linux package tests and `pomekit test` for iOS tests. Inspect a running iOS app with `pomekit debug --batch -o 'thread list' -o 'process detach'`. Detach to resume the app. Debug a Linux executable with `pomekit tool lldb`.
 - `pomekit platforms` shows Apple SDKs. `pomekit swiftc --platform macos -emit-object View.swift -o View.o` cross-compiles without booting a phone. `pomekit inspect` reports the actual platform in a linked executable. Compilation alone does not establish that an app runs or can ship.

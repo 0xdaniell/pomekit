@@ -63,14 +63,26 @@ pomekit down
 
 Use separate worktrees for separate edits. Named phones in one checkout share its Metro session. Debug JS changes use Fast Refresh. Native dependencies need a new build. For release-mode Simulator testing run `pomekit run --release`. See [the architecture notes](architecture.md#builds-and-reuse) for the copied-binary SDK adjustment applied to older Expo apps.
 
+For Expo releases that bundle a macOS-only Swift macro executable with sources, PomeKit builds the plugin for Linux using the toolchain’s SwiftSyntax libraries. This runs in the build overlay and leaves the checkout’s package files intact. Keep these packages inside the checkout. The adapter uses the toolchain’s private compiler plugin interface, so recheck expansion after a toolchain upgrade.
+
+## Live debugging
+
+After `pomekit run`, inspect the app and resume it in one command.
+
+```sh
+pomekit debug --batch -o 'thread list' -o 'thread backtrace -c 3' -o 'process detach'
+```
+
+The default uses minimal in-memory system symbols because the debugger cannot see a local dyld cache. A full read can exhaust the phone’s memory. The end-to-end test verifies attach, stack frames, detach and interaction after resume. Expect incomplete system symbols. LLDB warns that stepping through Objective-C dispatch is unavailable. Swift expressions and source-level stepping remain unverified.
+
 ## Profiling and automation
 
-- `pomekit ls --json` samples running phones and reports estimated room. `pomekit profile 10` records CPU cores consumed over ten seconds, an end-of-window memory sample, visible render and compute engine time, GPU residency, and per-device block I/O deltas. CPU and memory cover the entire phone. Kernel counters can be missing or report zero. Stacked block devices may double-count bytes. Do not sum them.
-- `pomekit see --shot frame.png` asks for the accessibility snapshot and image together. Specific assertions such as `pomekit expect id:count --label "Count 1"` distinguish a loaded app from a splash or error screen. Reread the tree when a reference expires.
-- `pomekit x --help` describes the underlying phone actions. Use [GlassBench](../bench/README.md) for full-resolution frame and input timing. Hardware performance, Instruments traces, attaching LLDB to a translated iOS app and interactive Xcode previews are outside these checks.
+- `pomekit ls --json` samples running phones and reports estimated room. `pomekit profile 10` records CPU cores consumed over ten seconds, an end-of-window memory sample, visible render and compute engine time, GPU residency, and per-device block I/O deltas. CPU and memory cover the entire phone. Kernel counters can be missing or report zero. Stacked block devices may double-count bytes. Do not sum them. The separate `task_io` counters measure bytes returned by read and write calls in visible processes present at both ends of the sample. These can include sockets and cache hits. An empty `io_bytes` object means no block device counters were visible.
+- `pomekit see --shot frame.png` reads the accessibility tree and the 3× image concurrently. A moving screen can change between the two reads. Add `--json` for machine-readable output. Specific assertions such as `pomekit expect id:count --label "Count 1"` distinguish a loaded app from a splash or error screen. Reread the tree when a reference expires.
+- `pomekit x --help` describes the underlying phone actions. Use [GlassBench](../bench/README.md) for full-resolution frame and input timing. Hardware performance, Instruments traces, and interactive Xcode previews are outside these checks.
 
 ## Signing and distribution
 
-`pomekit inspect APP_OR_BINARY` reads the platform and SDK of thin arm64 executables and reports presence of a code signature load command and, for bundles, a provisioning profile file. It does **not** verify the signature, identity, profile, entitlements or eligibility for a store. A Simulator product is unsuitable for a device or TestFlight even if the linker emitted an ad hoc signature.
+`pomekit inspect APP_IPA_OR_BINARY` reads the platform and SDK of thin arm64 executables and reports presence of a code signature load command and, for bundles, a provisioning profile file. For an IPA it reads only the top-level application in the archive without extracting files. Embedded watch apps and extensions need separate checks. It does **not** verify the signature, identity, profile, entitlements or eligibility for a store. A Simulator product is unsuitable for a device or TestFlight even if the linker emitted an ad hoc signature.
 
 [xtool](https://github.com/xtool-org/xtool) and [x86Sim's device path](https://github.com/x86sim/x86sim/tree/main/tools/launcher/core/src/dev/device) have device installation workflows. They need separately authorized hardware, profiles and account access. PomeKit does not mount USB devices, manage Apple accounts or request signing material. For release delivery use a trusted signing environment and follow [Apple's upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/). Expo teams can keep their existing [EAS build workflow](https://docs.expo.dev/build/introduction/). Keep private keys and signed artifacts out of shared phone images and CI logs.

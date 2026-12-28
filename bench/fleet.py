@@ -181,7 +181,7 @@ def run(a):
                     active.used()
                 phone, t = m.Phone(f"{prefix}-{len(phones) + 1}"), time.monotonic()
                 try:
-                    phone.start(a.slim)
+                    phone.start("slim" if a.slim else None)
                 except (KeyboardInterrupt, SystemExit):
                     phone.stop()
                     raise

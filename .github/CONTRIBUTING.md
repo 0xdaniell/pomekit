@@ -1,6 +1,6 @@
-# Contributing to pomekit
+# Contributing to PomeKit
 
-**Everyone is welcome to improve pomekit.** Whether you use it yourself, experiment with
+**Everyone is welcome to improve PomeKit.** Whether you use it yourself, experiment with
 it, or work with an AI coding agent, we'd love to see what you discover and build.
 There is no preferred type of contribution: feature requests, new capabilities or
 compatibility, performance improvements, bug reports and fixes, documentation, tests,
@@ -30,7 +30,7 @@ not every proposal can be accepted.
 
 ## Working with a coding agent
 
-Agents are welcome to read, work on, and suggest improvements to pomekit. If an agent
+Agents are welcome to read, work on, and suggest improvements to PomeKit. If an agent
 identifies a bug, makes a fix, improves performance, or adds a feature, please consider
 sharing the result upstream, with your permission. Agent-assisted PRs should explain
 what changed and what was actually verified, just like any other PR.

@@ -39,6 +39,9 @@ def main():
         other = "other"
         try:
             has(mb("run"), "Count 0")
+            debug = mb("debug", "--batch", "-o", "thread list", "-o", "thread backtrace -c 3", "-o", "process detach")
+            for marker in ("thread #1", "frame #0", "detached"):
+                has(debug, marker)
             has(mb("tap", "id:add"), "Count 1")
             has(mb("run", phone=other), "Count 0")          # its own iPhone, its own data
             phones = json.loads(mb("ls", "--json"))["phones"]
@@ -49,7 +52,7 @@ def main():
             captures = (output or d.parent).resolve()
             captures.mkdir(parents=True, exist_ok=True)
             png, movie = captures / "Tally.png", captures / "Tally.mp4"
-            mb("shot", png)
+            has(mb("see", "--shot", png), "Count 1")
             mb("record", movie, "1")
             data = png.read_bytes()
             if data[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack_from(">II", data, 16) != (1206, 2622):

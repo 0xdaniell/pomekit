@@ -251,6 +251,17 @@ class Setup(Temp):
         stamp = self.d / "dev/.pomekit"
         stamp.write_text(f"Example {m.hashlib.sha256(xip.read_bytes()).hexdigest()[:12]} x86sim {setup.V}\n")
         with mock.patch.multiple(setup.m, XCTEST=self.d, dev=mock.DEFAULT) as mocked:
+            driver = setup.m.swiftbuild(self.d)
+            def bootstrap(*args, **kwargs):
+                self.assertEqual(args, ("x86sim", "dev", "setup", "swiftbuild"))
+                driver.parent.mkdir(parents=True)
+                driver.touch(mode=0o755)
+                return subprocess.CompletedProcess([], 0)
+            mocked["dev"].side_effect = bootstrap
+            setup.toolchain(xip)
+            mocked["dev"].assert_called_once()
+            mocked["dev"].reset_mock()
+            mocked["dev"].side_effect = None
             setup.toolchain(xip)
             mocked["dev"].assert_not_called()
             xip.write_bytes(b"new")
@@ -301,6 +312,17 @@ class Benchmark(Temp):
         self.assertEqual(self.frames.tap_latencies([5], seq), [None])
         self.assertTrue(self.frames.new_frames([])[1])
         self.assertIsNone(self.frames.new_frames([(0, 65535, False), (1, 0, False)])[1])
+
+    def test_logical_io_counts_only_surviving_processes(self):
+        proc = self.d / "70000"
+        proc.mkdir()
+        (proc / "stat").write_text("70000 (app) name) S " + "0 " * 18 + "10 11")
+        (proc / "io").write_text("rchar: 100\nwchar: 12\n")
+        start = self.frames.task_io(self.d)
+        self.assertEqual(start, {("70000", "10"): (100, 12)})
+        end = {("70000", "10"): (120, 32), ("123", "11"): (9000, 9000)}
+        self.assertEqual(self.frames.task_delta(start, end), {"processes": 1, "rchar": 20, "wchar": 20})
+        self.assertEqual(self.frames.task_delta(start, {("70000", "11"): (1000, 1000)})["processes"], 0)
 
     def test_incomplete_and_missed_measurements_fail(self):
         row = dict(phones=2, correct=2, scroll=dict(measured=2, taps=20, taps_missed=0, errors=[]))

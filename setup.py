@@ -5,6 +5,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import inspect
+import json
 import os
 from pathlib import Path
 import shutil
@@ -87,6 +88,17 @@ def fetch_runtime():
             time.sleep(2 ** (attempt + 1))
 
 
+def translated():
+    # A partial run leaves a lock, stubs and chunks before a usable image exists.
+    aot = HOME / "aot"
+    try:
+        progress = json.loads((aot / "aot/progress.json").read_text())
+        return (progress.get("state") == "done" and not progress.get("failed")
+                and any(p.stat().st_size > 0 for p in aot.glob("*.aot")))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def runtime():
     rt = f"/work/data/runtimes/{m.RUNTIME}"
     if not (HOME / "runtimes" / m.RUNTIME / "RuntimeRoot/System/Library").is_dir():
@@ -108,10 +120,12 @@ def runtime():
     if not any((HOME / "angels").glob("*.plist")):
         shutil.copytree(HOME / "runtimes" / m.RUNTIME / "RuntimeRoot/System/Library/LaunchAngels", HOME / "angels", dirs_exist_ok=True,
                         ignore=lambda d, names: [n for n in names if not n.endswith(".plist")])
-    if not any(HOME.glob("aot/*")):
+    if not translated():
         step("Apple's code, translated for this CPU (1 to 6 minutes)")
         box()
         x("aot", "update")
+        if not translated():
+            raise m.Fail("translation did not finish. Check aot/aot/progress.json in the data directory and retry pomekit setup")
 
 
 def bake():
@@ -139,6 +153,21 @@ def bake():
     m.docker("commit", "--change", f"LABEL pomekit=image pomekit.recipe={recipe}", "--change", "ENV A64_DROP=", BOX, "pomekit:phone")
 
 
+def install_swiftbuild():
+    """The upstream package smoke test can pass without the Xcode project builder."""
+    driver = m.swiftbuild(HOME)
+    step("Swift Build for Xcode projects")
+    log = HOME / "setup.log"
+    if (m.dev("x86sim", "dev", "setup", "swiftbuild", cwd="/root", log=log).returncode
+            or not os.access(driver, os.X_OK)):
+        raise m.Fail(f"Swift Build installation failed. Retry pomekit setup --xip XCODE.xip:\n{m.tail(log)}")
+    # Swift Build's driver starts it through bubblewrap, only to have /bin/sh be bash. The image has that; a container
+    # without privileges refuses the rest.
+    for f in driver.parent.glob("libexec/sweetpad/bwrap"):
+        f.write_text('#!/bin/bash\nwhile (( $# )) && [[ $1 != -- ]]; do shift; done\n'
+                     '(( $# > 1 )) || { echo "expected bwrap -- COMMAND" >&2; exit 2; }\nshift; exec "$@"\n')
+
+
 def toolchain(xip):
     stamp = HOME / "dev/.pomekit"
     sdk = HOME / "dev/.swiftpm/swift-sdks/darwin.artifactbundle"
@@ -156,6 +185,8 @@ def toolchain(xip):
             identity = f"{xip.stem} {hashlib.file_digest(f, 'sha256').hexdigest()[:12]} x86sim {V}"
     if (current == identity and current.endswith(f"x86sim {V}") and m.XCTEST.is_dir()
             and actool.is_file() and built.is_file() and built.samefile(actool)):
+        if not os.access(m.swiftbuild(HOME), os.X_OK):
+            install_swiftbuild()
         return step("toolchain already installed")
     if xip:
         stamp.unlink(missing_ok=True)  # an interruption must not mark the partial installation as usable
@@ -177,11 +208,7 @@ def toolchain(xip):
             (bin / "clang").unlink()
             (bin / "clang").write_text(f'#!/bin/sh\nexec /usr/bin/ccache "${{0%/*}}/{real}" "$@"\n')
             (bin / "clang").chmod(0o755)
-    # Swift Build's driver starts it through bubblewrap, only to have /bin/sh be bash. The image has that; a container
-    # without privileges refuses the rest.
-    for f in (HOME / "dev/.local/share/omarchy-apple-dev/swiftbuild").glob("*/libexec/sweetpad/bwrap"):
-        f.write_text('#!/bin/bash\nwhile (( $# )) && [[ $1 != -- ]]; do shift; done\n'
-                     '(( $# > 1 )) || { echo "expected bwrap -- COMMAND" >&2; exit 2; }\nshift; exec "$@"\n')
+    install_swiftbuild()
     # Tests run where the phone is, without a toolchain: its frameworks go there ready to load
     if not m.XCTEST.is_dir() or xip:
         r = m.dev("bash", "-euc", """

@@ -2,7 +2,9 @@
 """Exercise the compiler, linker and debugger from an empty project. Does not boot a phone."""
 import json
 from pathlib import Path
+import plistlib
 import struct
+import zipfile
 import subprocess
 import tempfile
 import time
@@ -35,6 +37,29 @@ def check(d, *args, expected=""):
     return round(time.monotonic() - start, 3)
 
 
+def macro(d):
+    # Exercise the bridge with a self-contained plugin. No npm, downloads or app sources needed.
+    lib = "/root/.local/share/x86sim-dev/swift/usr/lib/swift/host"
+    (d / "Plugin.swift").write_text('''import SwiftSyntax
+import SwiftSyntaxBuilder
+import SwiftSyntaxMacros
+struct Answer: ExpressionMacro {
+    static func expansion(of node: some FreestandingMacroExpansionSyntax,
+                          in context: some MacroExpansionContext) throws -> ExprSyntax { "42" }
+}
+@main struct Plugin: CompilerPlugin { let providingMacros: [Macro.Type] = [Answer.self] }
+''')
+    check(d, "swiftc", "-swift-version", "5", "-module-name", "Example", "-parse-as-library",
+          "-I", lib, "-L", lib, "-Xlinker", "-rpath", "-Xlinker", lib, "/pomekit/image/ModuleBridge.swift",
+          "Plugin.swift", "-o", "plugin")
+    (d / "Use.swift").write_text('''@freestanding(expression)
+macro answer() -> Int = #externalMacro(module: "Example", type: "Answer")
+print(#answer())
+''')
+    check(d, "swift", "-load-plugin-executable", f"{d}/plugin#Example", "Use.swift", expected="42")
+    print(json.dumps({"swift_macro": "loaded a Linux plugin and expanded its expression"}), flush=True)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
@@ -50,12 +75,20 @@ def main():
                 raise ValueError(f"{name}: unexpected platform, deployment target or SDK: {actual}, {minimum}, {sdk}")
             check(d, "inspect", name, expected=f'"platform": "{name}"')
             print(json.dumps({"platform": name, "id": actual, "seconds": seconds, "sdk": sdk}), flush=True)
+        # A fixture for inspecting archives, deliberately unsigned and never installed.
+        with zipfile.ZipFile(d / "Sample.ipa", "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Payload/Sample.app/Info.plist", plistlib.dumps(
+                dict(CFBundleIdentifier="example.sample", CFBundleExecutable="Sample")))
+            archive.write(d / "ios", "Payload/Sample.app/Sample")
+        check(d, "inspect", "Sample.ipa", expected='"platform": "ios"')
+        print(json.dumps({"ipa": "read iOS device target from an unsigned archive fixture"}), flush=True)
         check(d, "tool", "lldb", "--batch", "-o", "target create ios-simulator", "-o", "image list", expected="arm64")
         (d / "main.swift").write_text('print("debug output")\n')
         check(d, "swiftc", "-g", "main.swift", "-o", "hello")
         check(d, "tool", "lldb", "--batch", "-o", "settings set target.disable-aslr false",
               "-o", "breakpoint set --name main", "-o", "run", "-o", "continue", "./hello", expected="stop reason = breakpoint")
         print(json.dumps({"lldb": "stopped at main on Linux, loaded arm64 symbols"}), flush=True)
+        macro(d)
         pkg = d / "Arithmetic"
         pkg.mkdir()
         check(pkg, "swift", "package", "init", "--type", "library")
@@ -64,7 +97,7 @@ def main():
 @testable import Arithmetic
 @Test func increment() { #expect(add(1) == 2) }
 ''')
-        seconds = check(pkg, "swift", "test", "--enable-code-coverage", expected="1 test passed")
+        seconds = check(pkg, "swift", "test", "--enable-code-coverage", expected="Test increment() passed")
         coverage = next((pkg / ".build").rglob("codecov/Arithmetic.json"))
         if json.loads(coverage.read_text())["data"][0]["totals"]["lines"]["covered"] < 1:
             raise ValueError("empty Swift test coverage")

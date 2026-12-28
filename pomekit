@@ -5,13 +5,14 @@ Without a simulator:
   pomekit swift test                Linux Swift packages, including code coverage
   pomekit swiftc --platform ios-simulator -emit-object View.swift -o View.o
   pomekit tool NAME [args]          lldb, llvm-cov, llvm-profdata, swift-format, swift-demangle
-  pomekit inspect APP_OR_BINARY     Mach-O platform, SDK and signature metadata as JSON
+  pomekit inspect APP_IPA_OR_BINARY     Mach-O platform, SDK and signature metadata as JSON
   pomekit platforms                 list available SDKs and compiler targets
   pomekit config                    show paths and limits as JSON
 
 In an app's checkout (each checkout has its own iPhone; every command finds it by the folder you are in):
-  pomekit run [DIR] [--release]     build what changed, start the iPhone, install, open the app, print its screen
-  pomekit see [--shot OUT.png]     accessibility tree and an optional screenshot in a single request
+  pomekit run [DIR] [--release] [--full|--slim]     build what changed, start the iPhone, install, open the app, print its screen
+  pomekit see [--shot OUT.png]     accessibility tree and an optional full-resolution screenshot
+  pomekit debug [BUNDLE_ID] --batch -o 'thread list' -o 'process detach'    LLDB on the selected iPhone
   pomekit profile [SECONDS]         CPU, memory, GPU and available I/O counters as JSON
   pomekit tap @e12 | tap "Label" | tap id:TESTID       the answer is the screen after it
   pomekit type "text" [--submit] | swipe up | scroll-to "Label" | fill Email=a@b.c Password=x | press home
@@ -25,7 +26,7 @@ In an app's checkout (each checkout has its own iPhone; every command finds it b
   pomekit down [--all]              end the iPhone (its data goes with it)
 
 More:
-  pomekit up [--slim] [--from NAME] an iPhone without an app            pomekit build [DIR] [--release] prints the .app
+  pomekit up [--slim|--full] [--from NAME] an iPhone without an app            pomekit build [DIR] [--release] prints the .app
   pomekit launch [BUNDLE_ID] [args] open an app; the answer is its first screen
   pomekit relaunch [BUNDLE_ID]      quit it first: does it keep what it should?
   pomekit new NAME                  a new SwiftUI app with tests, ready to run
@@ -143,6 +144,18 @@ def stalled():
     return float(f.read_text().split("full avg10=")[1].split()[0]) if f.exists() else 0.0
 
 
+def wait_for_pressure():
+    """Let a short writeback or swap burst pass. Callers recheck capacity before allocating."""
+    if stalled() <= STALLED:
+        return
+    say("memory pressure is high, waiting up to 30 seconds for it to clear")
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        time.sleep(1)
+        if stalled() <= STALLED:
+            return
+
+
 @contextlib.contextmanager
 def lock(name, waiting=None, wait=True, shared=False):
     """Yields whether it is held: always, unless wait is False"""
@@ -150,7 +163,7 @@ def lock(name, waiting=None, wait=True, shared=False):
     # Bound lock files even after thousands of disposable worktrees. Two names in the
     # same bucket only wait for one another. Keep nested classes in separate buckets.
     group = name.partition("-")[0]
-    if group in ("build", "deps", "metro", "install", "product", "view", "port"):
+    if group in ("build", "deps", "metro", "install", "product", "view", "port", "boot"):
         name = f"{group}-{short(name)[:2]}"
     mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     with open(HOME / f".{name}.lock", "a") as f:
@@ -333,16 +346,34 @@ class Phone:
         why = self.note("ended")
         return f"no iPhone here ({self.name})" + (f": it ended because {why}" if why else "") + ". Start it: pomekit run (with an app) or pomekit up"
 
-    def start(self, slim=False, image="pomekit:phone", where=""):
+    def start(self, services=None, image="pomekit:phone", where=""):
         """Boots it, unless it runs. The container's own supervisor (image/supervise.py) does the rest."""
+        # Under heavy load the launcher can time out before its shell starts. Retry once
+        # with a fresh container. Only one caller can replace a failed boot for this phone.
+        with lock(f"boot-{self.name}"):
+            try:
+                self._boot(services, image, where)
+            except Fail:
+                if "Timed out waiting for shellspawn in container" not in self.note("ended"):
+                    raise
+                say("the phone launcher timed out waiting for shellspawn. Retrying once in a fresh container")
+                self.stop()
+                self._boot(services, image, where)
+
+    def _boot(self, services, image, where):
+        # Existing phones can still be used during pressure. Never sleep with the admission lock held.
+        if stalled() > STALLED and not self.up():
+            wait_for_pressure()
         with lock("admit"):
             alive = running()
             if self.name in alive:
+                if services and self.note("services") != services:
+                    raise Fail(f"{self.name} already runs with different services. Use another -p NAME or stop this phone first.")
                 self.used()
                 if (self.dir / "ready").exists():
                     return
             else:
-                self.create(slim, image, where, alive)
+                self.create(services, image, where, alive)
         t = time.monotonic()
         while not (self.dir / "ready").exists():
             if (why := self.note("ended")) or not self.up():
@@ -353,7 +384,7 @@ class Phone:
             time.sleep(0.2)
         say(f"iPhone {self.name} is up ({time.monotonic() - t:.0f} s)")
 
-    def create(self, slim, image, where, alive):
+    def create(self, services, image, where, alive):
         if docker("image", "inspect", image, check=False).returncode:
             raise Fail(f"there is no saved phone {image.removeprefix('pomekit-saved:')!r} (pomekit ls)" if "saved" in image else "pomekit is not set up: pomekit setup")
         # those still booting have not taken their memory yet
@@ -369,7 +400,12 @@ class Phone:
         self.dir.chmod(0o777)       # the phone's user has another id on this host; NET itself is only ours
         self.note("use", "")
         self.note("where", where)
+        self.note("services", services or "std")
         run, tmp = "uid=1000,gid=1000", "/run/user/1000"
+        swift = (HOME / "dev/.local/share/x86sim-dev/swift").resolve()
+        debugger = []
+        if (HOME / "dev/.pomekit").is_file() and (swift / "usr/bin/lldb").is_file():
+            debugger = ["-v", f"{swift}:/pomekit/swift:ro", "-e", "X86SIM_LLDB=/pomekit/swift/usr/bin/lldb"]
         docker("run", "-d", "--rm", "--name", self.box, "--label", "pomekit=phone", "--init", "--hostname", "phone",
                "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--security-opt", f"seccomp={seccomp()}", "--network", CONFIGURED["network"],
@@ -382,8 +418,9 @@ class Phone:
                "-v", f"{HOME}/aot:/work/cache/{AOT}:ro", "-v", f"{HOME}/ocr:/work/.cache/x86sim/ocr:ro",
                "-v", f"{HOME}/angels:/pomekit/angels:ro", "-v", f"{SRC}/image:/pomekit/image:ro", "-v", f"{SRC}/bench:/pomekit/bench:ro",
                *(["-v", f"{XCTEST}:/pomekit/platforms:ro", "-e", "X86SIM_XCTEST_PLATFORMS=/pomekit/platforms"] if XCTEST.is_dir() else []),
-               "-v", f"{NET}:/net", "-v", f"{HOME}/apps:/apps:ro", "-e", f"A64_DROP={DROP}", "-e", f"POMEKIT_IDLE={IDLE}",
-               *(["-e", "POMEKIT_SLIM=1"] if slim else []), image, "/pomekit/image/supervise.py", "phone", self.name)
+               "-v", f"{NET}:/net", "-v", f"{HOME}/apps:/apps:ro", "-e", f"A64_DROP={'' if services == 'full' else DROP}",
+               "-e", f"POMEKIT_IDLE={IDLE}", "-e", f"POMEKIT_SERVICES={services or 'std'}",
+               *(["-e", "A64_KEEP_WIDGETS=1"] if services == "full" else []), *debugger, image, "/pomekit/image/supervise.py", "phone", self.name)
 
     def link(self, port, sock):
         """The phone's localhost:PORT is that socket in NET"""
@@ -445,6 +482,10 @@ def dev(*command, mounts=(), cwd="/src", env=(), name=None, log=None, interactiv
         raise
 
 
+def swiftbuild(home):
+    return home / "dev/.local/share/omarchy-apple-dev/swiftbuild/current/sweetpad"
+
+
 def toolchain():
     stamp = HOME / "dev/.pomekit"
     if not stamp.exists():
@@ -495,6 +536,7 @@ class Build:
                 return hit
             with slot():
                 need = 6000 if self.c.js else 3000      # measured peaks: 4.1 GB for an Expo app on 20 cores, 0.45 GB for a small Swift one
+                wait_for_pressure()
                 if stalled() > STALLED:
                     raise Fail("the host is stalled on memory: retry when memory pressure falls (pomekit ls)")
                 if (free := available_mb()) < need:
@@ -534,6 +576,7 @@ class Build:
         for d in (work, out):
             wipe_dir(d)
         up.mkdir(exist_ok=True)
+        self.stage_catalogs(up)
         self.log.write_text("")
         vol = f"pomekit-{self.base.name}"
         docker("volume", "rm", vol, check=False)
@@ -572,6 +615,25 @@ class Build:
             measure_size(d)
         say(f"built in {time.time() - t:.0f} s")
         return self.product(dest)
+
+    def stage_catalogs(self, up):
+        """Foundation tries to copy POSIX ACLs whose host IDs may be unmapped inside rootless Docker.
+        Stage only affected catalogs in the disposable upper layer. Leave the checkout and its ACLs alone.
+        """
+        if not any(x.startswith("system.posix_acl_") for x in os.listxattr(self.c.dir)):
+            return
+        for folder, dirs, _ in os.walk(self.c.dir):
+            dirs[:] = [n for n in dirs if n not in (".git", ".build", "build", "DerivedData", "Pods", "node_modules")]
+            for name in list(dirs):
+                if not name.endswith(".xcassets"):
+                    continue
+                dirs.remove(name)
+                src = Path(folder) / name
+                if src.is_symlink() or not any(x.startswith("system.posix_acl_") for x in os.listxattr(src)):
+                    continue
+                dest = up / src.relative_to(self.c.root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["cp", "-PR", "--reflink=auto", "--preserve=timestamps", src, dest], check=True)
 
     def product(self, d):
         kinds = ("*.xctestrun", "*.xctest") if self.kind == "tests" else ("*.app",)
@@ -754,12 +816,14 @@ def answers(sock):
 # -- commands
 
 def cmd_run(phone, args):
-    release, force, slim = take(args, "--release"), take(args, "--force"), take(args, "--slim")
+    release, force, services = take(args, "--release"), take(args, "--force"), service_mode(args)
     image = saved(args)
+    if len(args) > 1 or (args and args[0].startswith("-")):
+        raise Fail("usage: pomekit run [DIR] [--release] [--force] [--full|--slim] [--from NAME]")
     c = Checkout(args[0] if args else here())
     build = Build(c, "release" if release else "debug")
     with concurrent.futures.ThreadPoolExecutor() as pool:       # the phone boots while the app builds
-        up = pool.submit(phone.start, slim, image, str(c.dir))
+        up = pool.submit(phone.start, services, image, str(c.dir))
         app = build.app(force)
         if c.js and not release:
             # On a cache hit the phone may still be booting. Let Metro bind in parallel.
@@ -867,8 +931,19 @@ def metro_log(phone):
     return f.read_text(errors="replace") if f and f.exists() else ""
 
 
+def service_mode(args):
+    if take(args, "--full"):
+        if take(args, "--slim"):
+            raise Fail("choose one service profile: --full or --slim")
+        return "full"
+    return "slim" if take(args, "--slim") else None
+
+
 def cmd_up(phone, args):
-    phone.start(take(args, "--slim"), saved(args), os.getcwd())
+    services, image = service_mode(args), saved(args)
+    if args:
+        raise Fail("usage: pomekit up [--full|--slim] [--from NAME]")
+    phone.start(services, image, os.getcwd())
     print(phone.name)
 
 
@@ -888,7 +963,7 @@ def cmd_test(phone, args):
     where = args.pop(0) if args and not args[0].startswith("-") else here()
     build = Build(Checkout(where), "tests")
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        up = pool.submit(phone.start, False, "pomekit:phone", str(Path(where).resolve()))
+        up = pool.submit(phone.start, None, "pomekit:phone", str(Path(where).resolve()))
         run = build.app()
         up.result()
     there = f"/apps/{run.parent.relative_to(HOME / 'apps')}"
@@ -920,7 +995,7 @@ def cmd_record(phone, args):
     fetch(phone, Path(args[0]), rec)
 
 
-def fetch(phone, out, make):
+def fetch(phone, out, make, *, announce=True):
     """A file made in the phone, brought here through the folder both see"""
     name = f"file-{os.getpid()}{out.suffix}"
     try:
@@ -928,7 +1003,8 @@ def fetch(phone, out, make):
         shutil.copyfile(phone.dir / name, out)
     finally:
         (phone.dir / name).unlink(missing_ok=True)
-    print(out.resolve())
+    if announce:
+        print(out.resolve())
 
 
 def cmd_logs(phone, args):
@@ -951,9 +1027,13 @@ def cmd_open(phone, args):
 def cmd_see(phone, args):
     path = option(args, "--shot")
     if path:
-        def capture(f):
-            print(phone.x("snapshot", "--screenshot", f, *args).stdout, end="")
-        fetch(phone, Path(path), capture)
+        # snapshot --screenshot downsamples to points. Keep the normal 3× framebuffer,
+        # overlap the two reads and leave stdout parseable for --json and --compact.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            picture = pool.submit(fetch, phone, Path(path), lambda f: phone.x("screenshot", f), announce=False)
+            tree = phone.x("snapshot", *args).stdout
+            picture.result()
+        print(tree, end="")
     else:
         print(phone.x("snapshot", *args).stdout, end="")
 
@@ -1070,7 +1150,7 @@ def cmd_ls(_phone, args):
 
 def host_command(what, args):
     if what == "inspect":
-        return subprocess.run([sys.executable, "-I", SRC / "image/macho.py", one(args, "inspect APP_OR_BINARY")]).returncode
+        return subprocess.run([sys.executable, "-I", SRC / "image/macho.py", one(args, "inspect APP_IPA_OR_BINARY")]).returncode
     if what == "config":
         print(json.dumps({"config": str(CONFIG), **CONFIGURED}, indent=2))
     elif what == "platforms":
@@ -1123,6 +1203,23 @@ def compiler(what, args):
                mounts=[f"{root}:{root}"], interactive=True).returncode
 
 
+def cmd_debug(phone, args):
+    toolchain()
+    if not args or args[0].startswith("-") and not {"--cmd", "--stop"} & set(args):
+        bundle = phone.note("bundle")
+        if not bundle:
+            raise Fail("specify a bundle identifier or launch an app with pomekit run first")
+        args = [bundle, *args]
+    # Without a local dyld cache LLDB can exhaust the phone's memory reading system symbols.
+    # Place defaults before user options so an explicit -O can override them.
+    if not {"--start", "--cmd", "--stop"} & set(args):
+        options = args.index("--") if "--" in args else len(args)
+        extra = args[options + 1:]
+        args = [*args[:options], "--", "-O", "settings set target.memory-module-load-level minimal",
+                "-O", "settings set target.preload-symbols false", *extra]
+    return phone.x("debug", *args, capture=False, check=False, stdin=None).returncode
+
+
 def cmd_profile(phone, args):
     if len(args) > 1 or args and (not args[0].isdigit() or not 1 <= int(args[0]) <= 300):
         raise Fail("usage: pomekit profile [1..300 seconds]")
@@ -1151,6 +1248,8 @@ def cmd_doctor(_phone, _args):
               "If an app needs file watches, ask the host administrator about raising the limit.")
     check(not docker("image", "inspect", "pomekit:phone", check=False).returncode, "the iPhone", "not set up: pomekit setup")
     check((HOME / "dev/.pomekit").exists(), f"the toolchain ({tail(HOME / 'dev/.pomekit')})", "no toolchain, so no builds: pomekit setup --xip XCODE.xip")
+    if (HOME / "dev/.pomekit").is_file():
+        check(os.access(swiftbuild(HOME), os.X_OK), "Swift Build for Xcode projects", "Swift Build is missing: pomekit setup")
     disk = next(p for p in (HOME, *HOME.parents) if p.exists())
     print(f"     {available_mb()} MiB of memory available, {shutil.disk_usage(disk).free >> 30} GiB of disk")
     return 1 if bad else 0
@@ -1242,7 +1341,7 @@ def main():
         return host_command(what, args)
     if what == "run":
         saved(paths)
-        for flag in ("--force", "--slim", "--release"):
+        for flag in ("--force", "--slim", "--full", "--release"):
             take(paths, flag)
     checkout = Checkout(paths[0] if what in ("run", "test") and paths and not paths[0].startswith("-") else here())
     phone = Phone(whose(checkout, named))

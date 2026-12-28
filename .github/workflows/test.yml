@@ -18,4 +18,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 -m unittest discover tests
-      - run: bash -n image/build.sh && sh -n image/x86sim && bash -n image/compiler && bash -n install
+      - name: Check installer and container scripts
+        run: |
+          sh -n image/x86sim
+          for script in install image/build.sh image/compiler image/expo-plugin image/rsync; do
+            bash -n "$script"
+          done

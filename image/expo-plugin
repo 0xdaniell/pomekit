@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Some Expo SDKs ship only a Darwin executable alongside their Swift macro sources.
+# Resolve through the app's Expo dependency so workspaces use the version they installed.
+set -euo pipefail
+apple=$(node -p '
+    const dir = require("path").dirname
+    const pkg = (name, base) => dir(require.resolve(name + "/package.json", {paths:[base]}))
+    const core = pkg("expo-modules-core", pkg("expo", process.cwd()))
+    pkg("@expo/expo-modules-macros-plugin", core) + "/apple"
+' 2>/dev/null) || exit 0
+tool=$apple/ExpoModulesMacros-tool
+[[ -f $tool && -d $apple/Sources/ExpoModulesMacros ]] || exit 0
+[[ $(head -c4 "$tool") != $'\177ELF' ]] || exit 0
+[[ $(realpath "$apple") == /src/* ]] || {
+    echo 'pomekit: Expo needs a Linux macro plugin. Install node_modules inside this checkout.' >&2
+    exit 1
+}
+echo 'pomekit: building Expo’s compiler plugin for Linux in the build layer'
+swift=/root/.local/share/x86sim-dev/swift/usr
+lib=$swift/lib/swift/host
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# The toolchain ships SwiftSyntax and the compiler protocol, but omits the entry point.
+for src in "$apple"/Sources/ExpoModulesMacros/*.swift; do
+    sed '/^import SwiftCompilerPlugin$/d' "$src" > "$tmp/${src##*/}"
+done
+"$swift/bin/swiftc" -swift-version 5 -module-name ExpoModulesMacros -parse-as-library \
+    -I "$lib" -L "$lib" -Xlinker -rpath -Xlinker "$lib" \
+    /pomekit/image/ModuleBridge.swift "$tmp"/*.swift -o "$tmp/plugin"
+install -m 755 "$tmp/plugin" "$tool.linux"
+mv -f "$tool.linux" "$tool"

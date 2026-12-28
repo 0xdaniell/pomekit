@@ -20,6 +20,8 @@ RUN mkdir -p /work/data/var /work/data/app /work/data/runtimes /work/cache && cd
  && for d in cli host linux tests tools; do ln -s "app/$X86SIM_VERSION/$d" "$d"; done \
  && ln -s "app/$X86SIM_VERSION/darling-nonroot" darling-prefix && chown -R 1000:1000 /work
 WORKDIR /work
+# Swift LLDB is mounted read-only for iOS debugging when the build kit is installed.
+RUN apt-get update && apt-get install -y --no-install-recommends libpython3.14 libncurses6 && rm -rf /var/lib/apt/lists/*
 
 # 26.04: the newest Ubuntu swift.org builds for
 FROM ubuntu:26.04 AS dev

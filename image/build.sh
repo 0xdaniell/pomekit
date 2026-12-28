@@ -20,6 +20,7 @@ case "$what" in
     else npm install --no-audit --no-fund; fi ;;
   prebuild) npx expo prebuild --platform ios --no-install ;;
   build)        # build [--release]: the .app ends in /out
+    if [[ -f package.json ]]; then /pomekit/image/expo-plugin; fi
     [ ! -f ios/Pods/Manifest.lock ] || [ -f ios/Podfile.lock ] || cp ios/Pods/Manifest.lock ios/Podfile.lock
     # Expo gives its scan for Swift modules 5 seconds, fixed, and a build beside others needs more now and then. Only this
     # build's own layer over node_modules is written to; where that cannot be, the 5 seconds stay.

@@ -176,8 +176,30 @@ def io_bytes():
                   if key in ("rbytes", "wbytes")} for dev, *fields in (row.split() for row in rows)}
 
 
+def task_io(root=Path("/proc")):
+    """Logical I/O of visible processes, keyed by PID and start tick to avoid PID reuse."""
+    counts = {}
+    for f in root.glob("[0-9]*/io"):
+        if f.parent.name == str(os.getpid()):
+            continue
+        try:
+            start = (f.parent / "stat").read_text().rsplit(")", 1)[1].split()[19]
+            data = dict(line.split(": ", 1) for line in f.read_text().splitlines())
+            counts[(f.parent.name, start)] = (int(data["rchar"]), int(data["wchar"]))
+        except (OSError, ValueError, IndexError, KeyError):
+            continue
+    return counts
+
+
+def task_delta(start, end):
+    shared = start.keys() & end.keys()
+    return {"processes": len(shared), **{label: sum(max(0, end[p][i] - start[p][i]) for p in shared)
+                                        for i, label in enumerate(("rchar", "wchar"))}}
+
+
 def profile(seconds):
     before = io_bytes()
+    tasks = task_io()
     g0, _ = gpu()
     cpu0, _ = cgroup()
     start = time.monotonic()
@@ -189,7 +211,7 @@ def profile(seconds):
              for device, counts in io_bytes().items()}
     return {"seconds": round(elapsed, 3), "cpu_cores": round((cpu1 - cpu0) / elapsed, 3),
             "memory_mib": round(memory / 2**20, 1), "gpu_engine_seconds": round(max(0, g1 - g0), 3),
-            "gpu_resident_mib": round(resident / 1024, 1), "io_bytes": delta}
+            "gpu_resident_mib": round(resident / 1024, 1), "io_bytes": delta, "task_io": task_delta(tasks, task_io())}
 
 
 def main():

@@ -1,5 +1,18 @@
 # Reproduce the measurements
 
+## Full-resolution capture
+
+Run `python3 bench/capture.py` after setup. It warms both paths on one stationary phone, alternates the order of 12 pairs and checks for the Settings icon, parseable accessibility JSON and a 1206 × 2622 PNG each time. Both paths invoke PomeKit on x86Sim 0.22.2. The combined command overlaps the two reads. It preserves all pixels and does not promise atomic capture during motion.
+
+| Median command time | Separate `see --json` and `shot` | `see --json --shot` |
+|---|---:|---:|
+| [First run](results/capture.json) | 475 ms | 242 ms |
+| [Repeat](results/capture-repeat.json) | 525 ms | 265 ms |
+
+These are exploratory shared-host runs while installing build tools. The raw data includes load averages. Memory pressure prevented the first attempt at the repeat from starting a phone. The repeat above ran after recovery. Admission now waits briefly for a transient stall to pass before checking resources again.
+
+## Historical baseline
+
 The historical results below are shared-host observations from 28 December 2026 on a 20-core Intel Core Ultra 7 265 with integrated graphics, 60.9 GiB RAM, a compressed SSD filesystem and rootless Docker. The pre-release implementation used x86Sim 0.22.1, Xcode 27.3's SDK and iOS 27.2 (24B8117). Count and workload matter more than the best single number. Use an idle machine and interleave alternatives for controlled comparisons.
 
 ## An application all the way through
