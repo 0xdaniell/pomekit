@@ -4,7 +4,9 @@
   pomekit run [DIR] [--force] [--release] [--full|--slim] [--from NAME]
   pomekit build [DIR] [--release] [--force]       print the Simulator product
   pomekit test [DIR] [--only-testing TARGET/CLASS/TEST]
-  pomekit up [--full|--slim] [--from NAME]       start a disposable phone
+  pomekit prepare [DIR] [run options]           build and install for MCP without launching
+  pomekit up [--mcp] [--full|--slim] [--from NAME]  start a disposable phone
+  pomekit mcp                                    x86Sim MCP over stdio
   pomekit -p NAME COMMAND                        another phone in this checkout
   pomekit ls [--json]                            phones, resources and capacity
   pomekit down [--all]                           discard the phone and its data
@@ -814,7 +816,32 @@ def answers(sock):
 
 # -- commands
 
-def cmd_run(named, args):
+def mcp_name(named):
+    # A T3 thread can share a checkout with another thread. Preserve explicit CLI names.
+    thread = os.environ.get("T3CODE_THREAD_ID")
+    return named or (f"t{short(thread)}" if thread else None)
+
+
+def mcp_target(phone, bundle=None):
+    # Use the container identity, never a reusable name, for a tool call.
+    identity = docker("container", "inspect", "--format", "{{.Id}}", phone.box).stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+        raise Fail("cannot identify this phone, retry pomekit up --mcp")
+    print(json.dumps({"phone": identity[:16], "name": phone.name, "bundle_id": bundle}))
+
+
+def cmd_mcp(_phone, args):
+    if args:
+        raise Fail("usage: pomekit mcp")
+    import mcp_server
+    mcp_server.serve(HOME / "x86sim" / X86SIM, NET)
+
+
+def cmd_prepare(named, args):
+    return cmd_run(mcp_name(named), args, prepare=True)
+
+
+def cmd_run(named, args, *, prepare=False):
     release, force, services = take(args, "--release"), take(args, "--force"), service_mode(args)
     image = saved(args)
     if len(args) > 1 or (args and args[0].startswith("-")):
@@ -833,6 +860,8 @@ def cmd_run(named, args):
         else:
             up.result()
     bundle = install(phone, app)
+    if prepare:
+        return mcp_target(phone, bundle)
     phone.x("terminate", bundle, check=False)
     phone.x("launch", bundle)
     show(phone, bundle, c.js and not release)
@@ -929,10 +958,13 @@ def service_mode(args):
 
 
 def cmd_up(phone, args):
+    mcp = take(args, "--mcp")
     services, image = service_mode(args), saved(args)
     if args:
-        raise Fail("usage: pomekit up [--full|--slim] [--from NAME]")
+        raise Fail("usage: pomekit up [--mcp] [--full|--slim] [--from NAME]")
     phone.start(services, image, os.getcwd())
+    if mcp:
+        return mcp_target(phone)
     print(phone.name)
 
 
@@ -1342,12 +1374,14 @@ def main():
     if (command or what in ("config", "platforms", "new")) and {"-h", "--help"} & set(args):
         print("\n".join(l for l in __doc__.splitlines() if re.match(rf"  pomekit {what}\b", l)) or __doc__)
         return 0
-    if what in ("swift", "swiftc", "tool", "inspect", "platforms", "config", "doctor", "setup", "gc", "new", "ls"):
+    if what in ("swift", "swiftc", "tool", "inspect", "platforms", "config", "doctor", "setup", "gc", "new", "ls", "mcp"):
         return host_command(what, args)
-    if what in ("run", "build", "test"):
+    if what in ("run", "prepare", "build", "test"):
         # Only the project commands accept DIR. Resolve it once, after parsing their options.
         with using_product():
             return command(named, args)
+    if what == "up" and "--mcp" in args:
+        named = mcp_name(named)
     phone = Phone(whose(Checkout(here()), named))
     if what == "install":
         with using_product():

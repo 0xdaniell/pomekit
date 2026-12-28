@@ -16,6 +16,14 @@ x86Sim owns device commands and MCP. PomeKit passes through actions, standard in
 
 Keep changes that apply to a single normal x86Sim installation upstream. [Metro root checks](https://github.com/x86sim/x86sim/pull/1047) prevent reuse across projects. Concurrent sessions still require separate listeners. [Linux Expo plugins](https://github.com/x86sim/x86sim/pull/1049) can replace [the local bridge](../image/expo-plugin) once a pinned release includes the fix and passes the affected app builds without the bridge. [Checking process survival](https://github.com/x86sim/x86sim/pull/1050) is useful alongside the foreground bundle and screen checks in `run`.
 
+## Routing MCP calls
+
+[The stdio adapter](../mcp_server.py) asks the pinned x86Sim executable for its tool schemas at initialization. Discovery requires neither a checkout nor a running container. It exposes a subset for active phones. Build, install, boot and teardown stay with the CLI. This keeps the SDK outside the phone and preserves the same resource limits and Metro connections.
+
+`prepare` and `up --mcp` return the first 16 hex digits of a Docker container ID. Every tool call requires that handle. On first use the adapter resolves a single live container with the phone label and expected name, then uses the full immutable ID for `docker exec -i … x86sim mcp`. One connection per active phone keeps x86Sim's element references and lets it handle actions, cancellation and images. The adapter rewrites the target to the phone's internal name. A batch cannot change devices or invoke hidden tools. Each call updates the same idle timer as the CLI.
+
+A reused name cannot redirect a pending action to a new phone. Handles help cooperating clients avoid mistakes. Everyone with access to the same Docker daemon can inspect container IDs and control these phones. Keep the server private. A client disconnect closes its pipes. The phone can still serve the CLI or reconnect until its usual teardown.
+
 ## Two independent execution paths
 
 The CLI resolves configuration and the project root. Host commands such as `platforms` need neither a simulator nor a build. Direct Swift commands use the Linux compiler in [the development image](../image/Dockerfile). [The compiler driver](../image/compiler) selects an Apple SDK, Darwin resources, Swift shims and an SDK-aware Mach-O linker when given a target. It mounts the current project at its original path, so source diagnostics and debugger locations stay valid. These commands write artifacts in the project as the underlying tools normally do.

@@ -4,13 +4,14 @@ Read the [architecture](docs/architecture.md) before changing isolation, caching
 
 - Run `./pomekit doctor` before setup. Ask the operator before changing host packages, groups, kernel settings or Docker. A missing image is expected on a clean machine.
 - The owner supplies an Xcode archive. Never sign in to an Apple account, upload a build, or include Apple binaries, local paths, credentials or private app data in a report or commit.
-- Run `python3 -m unittest discover tests` for fast checks. On a provisioned host run `python3 tests/toolchain.py` for Swift and `python3 tests/e2e.py` for the iPhone. See [benchmarks](bench/README.md) for performance experiments.
+- Run `python3 -m unittest discover tests` for fast checks. On a provisioned host run `python3 tests/toolchain.py` for Swift, `python3 tests/e2e.py` for the iPhone and `python3 tests/mcp_e2e.py` for MCP routing. See [benchmarks](bench/README.md) for performance experiments.
 
 ## How it fits together
 
 | | |
 |---|---|
 | `pomekit` | the command: one Python file, standard library only |
+| `mcp_server.py` | stdio routing to x86Sim in the selected phone |
 | `setup.py` | what `pomekit setup` runs |
 | `image/` | images, simulator supervisor, compiler driver, build script and seccomp profile |
 | `bench/` | `fleet.py` (how many iPhones, how well), `frames.py` (frames of one), GlassBench (the load) |

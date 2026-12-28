@@ -59,6 +59,14 @@ Before setup, `doctor` reports a missing phone image and toolchain. Omit `--xip`
 
 Each phone has private processes, app state and loopback. Phones exit after 30 minutes without commands by default. Memory pressure can end one sooner. Agents sharing a cache must trust one another and the code they build.
 
+## x86Sim MCP
+
+Register a local stdio server named `x86sim` with the absolute path from `command -v pomekit` and the single argument `mcp`. In T3 Code use the environment's MCP server settings. Leave eager startup off. The [iOS skill](skills/ios/SKILL.md) covers device selection and interaction. Ask the agent explicitly to use x86Sim through MCP when its host defaults to the Device panel.
+
+Run `pomekit prepare` in the app directory. It accepts the same flags as `run` and stops after installation. For a phone without an app, use `pomekit up --mcp`. Use the returned `phone` and `bundle_id` with `app_launch`, then pass the same `phone` to `snapshot`, `tap`, `expect` or `screenshot`. The ID expires with that boot. Use the separate `name` with `pomekit -p NAME view` for a loopback browser viewer or `pomekit -p NAME down` to discard the phone. T3's Device panel is independent.
+
+With `T3CODE_THREAD_ID` set, both preparation commands default to a separate phone per thread and checkout. Explicit `-p NAME` or `POMEKIT_PHONE` takes precedence. Other clients sharing a checkout should choose distinct names. MCP discovery starts no phones. See [how calls are routed](docs/architecture.md#routing-mcp-calls) and [the two-phone test](tests/mcp_e2e.py).
+
 ## Configuration
 
 `pomekit config` prints effective values. Set an absolute data path before installing if the default `~/.local/share/pomekit` is unsuitable. Environment variables override the optional `~/.config/pomekit/config.toml` file. `POMEKIT_CONFIG` selects a different file.

@@ -1,13 +1,20 @@
 ---
 name: ios
-description: Use PomeKit to build and test Swift, Expo and React Native apps on Linux. Select the right x86Sim workspace, isolate Metro and diagnose build or launch failures on iOS 27.
+description: Use PomeKit to build and test Swift, Expo and React Native apps on Linux. Use x86Sim MCP in T3 Code, isolate iOS 27 devices and Metro, and diagnose build or launch failures.
 ---
 
 # iPhones on Linux
 
 Run commands in the app package. Each checkout gets its own phone and Metro socket. Use `pomekit doctor` for setup problems, `pomekit build` for a Simulator product and `pomekit test` for iOS tests. Start a SwiftUI package with `pomekit new Hello` (x86Sim’s xtool template).
 
-Follow the host’s device instructions. In T3 Code use the Device panel tools for interactive work. A PomeKit phone may be absent from that panel. Report missing device access and use project tests for supported checks. Only drive a phone directly when the session allows it.
+## T3 Code and x86Sim MCP
+
+Follow the host's device instructions. T3 normally uses the Device panel for interaction. Its Linux device list may have no iOS simulator. When the user asks to use x86Sim through MCP and the session permits that route, use the `x86sim` tools. This connection does not add a Device panel entry. If the tools are missing, report that and stick to builds and project tests. A running session may need a fresh tool catalog.
+
+1. In the app package run `pomekit prepare`. It builds, boots, connects Metro when needed and installs without launching. To boot without an app use `pomekit up --mcp`. Both return JSON. Keep `phone` for MCP, `name` for the CLI and `bundle_id` for the app. A T3 thread ID scopes the default phone to that thread and checkout. For multiple phones or when the thread ID is absent, use distinct `-p NAME` selectors.
+2. Pass the returned `phone` on **every** call. Use `app_launch` with `bundle_id`, then `wait_for` on an app-specific target. Prefer `snapshot` and stable IDs like `id:add`. Check the result with `expect`. Use `screenshot` for layout (inline image, `scale=1` for full resolution). Use `batch` for a known sequence, with one phone on the outer call only. Check `app_state` and `app_logs` on a launch failure.
+3. For a live view on request, run `pomekit -p NAME view` with the returned `name`. The URL is local to the Linux host. Keep it private. For logs use `pomekit -p NAME logs`. Repeat preparation after a native edit. If the device ended, use the new ID, even if the name stayed the same.
+4. Finish with `pomekit -p NAME down` for your own device. Disconnecting MCP leaves the phone available until you stop it or the idle or pressure limit applies.
 
 ## Direct CLI workflow
 
