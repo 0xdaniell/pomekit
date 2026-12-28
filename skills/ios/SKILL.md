@@ -1,40 +1,21 @@
 ---
 name: ios
-description: Build, run, drive and check iOS apps on this Linux machine with the `pomekit` command - Expo, React Native, Swift, SwiftUI, Xcode projects. Every checkout gets its own iPhone (iOS 27) in seconds; no Mac is involved. Use whenever an iOS app has to be built or running - "run it on iPhone", "open the simulator", screenshots, tapping through a flow, recording an animation, deep links, crashes, Swift compile errors, XCTest, several iPhones at once. After every change to what a screen shows or how it moves, use it to see the change running.
+description: Use PomeKit to build and test Swift, Expo and React Native apps on Linux. Select the right x86Sim workspace, isolate Metro and diagnose build or launch failures on iOS 27.
 ---
 
 # iPhones on Linux
 
-Run everything from the app's folder. Each checkout (worktree) has an iPhone of its own, and commands find it by the folder.
+Run commands in the app package. Each checkout gets its own phone and Metro socket. Use `pomekit doctor` for setup problems, `pomekit build` for a Simulator product and `pomekit test` for iOS tests. Start a SwiftUI package with `pomekit new Hello` (x86Sim’s xtool template).
 
-```sh
-pomekit run          # build what changed, start the iPhone and Metro, install, open, print the screen
-pomekit tap "Save"   # the answer is the screen after the tap
-pomekit down         # when you are done
-```
+Follow the host’s device instructions. In T3 Code use the Device panel tools for interactive work. A PomeKit phone may be absent from that panel. Report missing device access and use project tests for supported checks. Only drive a phone directly when the session allows it.
 
-Run `pomekit doctor` for setup problems. First builds can take minutes. Expo debug worktrees with the same native fingerprint can reuse the built app. Use `pomekit run` after a native change or Swift edit. Use `pomekit run --force` if a cached product is suspect.
+## Direct CLI workflow
 
-After a JS/TS edit, check the changed control with `pomekit expect id:title --label "New title" --timeout 5`. Without an ID, try `pomekit expect "New title" --label "New title" --timeout 5` and confirm the role and location. `wait-for` can match text elsewhere. Native tabs can stay stale after Fast Refresh. Check `pomekit logs metro`, run `pomekit relaunch` and repeat the assertion before rebuilding.
-
-## Look and act
-
-- `pomekit see` is the screen as text, each element with a ref. An action can return while the previous screen is still visible. For a transition, wait for an identifier unique to the destination. A substring can also match the button you just tapped.
-- Targets: `@e12` (a ref from the current screen), `"Label"`, `id:TESTID`. Give the controls you add a `testID` / `accessibilityIdentifier`.
-- `tap`, `long-press`, `type "text" [--submit]`, `fill "Email=a@b.c" "Password=x" --submit-tap "Sign in"`, `set-value "Volume" 75%`, `swipe up|down|left|right|back`, `scroll-to "Label"`, `drag FROM TO`, `press home`, `open myapp://settings`.
-- `--after diff` on an action prints only what changed.
-- Check, don't eyeball: `pomekit expect "Total" --contains "42" --timeout 5`, `pomekit wait-for "Saved"`, `pomekit wait-for "Spinner" --gone`. Exit code 1 when it isn't so.
-- `pomekit see --shot x.png` captures text and pixels concurrently. During a transition they can come from different frames. After a destination assertion use `pomekit x wait still 5` on a static screen, then check the screenshot. Use `pomekit shot x.png` for pixels alone. Use `pomekit shot x.png --marks` for a full-resolution image labeled with refs. Inspect the image for contrast and layout even when assertions pass.
-- `pomekit record x.mp4 6 &`, act, `wait`: for anything that moves.
-- `pomekit x ax-audit`: missing labels, small targets, contrast, clipped text.
-
-## Set the scene
-
-`pomekit x ui appearance dark`, `x ui content_size accessibility-large`, `x status_bar override --time 9:41`, `x location set 48.85,2.29`, `x push BUNDLE payload.json`, `x privacy grant camera BUNDLE`, `x locale --language he`. `pomekit x --help` lists everything; `pomekit x COMMAND --help` explains one.
-
-A state that is long to reach (signed in, data filled): get there once, `pomekit save NAME`, then `pomekit run --from NAME` starts any number of phones there.
-
-A backend on this machine: `pomekit port 3000` makes the phone's `localhost:3000` this machine's.
+- `pomekit run` builds, boots, connects Metro for debug JS apps, installs and opens the app. Check an app-specific element before declaring success. Use `pomekit run --force` if a cached product is suspect.
+- x86Sim handles UI actions. Use `pomekit x --help` and `pomekit x COMMAND --help` on the selected phone. Prefer stable test IDs, for example `pomekit tap id:add` followed by `pomekit expect id:count --label "Count 1" --timeout 5`. A ref such as `@e12` can expire after a transition.
+- After a JS edit verify the changed control. If Fast Refresh leaves a stale tab, check `pomekit logs metro`, run `pomekit relaunch` and repeat the assertion. Run `pomekit run` after native changes.
+- `pomekit see --shot frame.png` captures text and pixels concurrently. Wait for a unique destination element first. Inspect the image for layout. Use `pomekit record flow.mp4 6` during motion.
+- Use `pomekit port 3000` for a backend on this machine. `pomekit save NAME` and `pomekit run --from NAME` reuse a prepared image. Treat it as sensitive.
 
 ## When it goes wrong
 
@@ -63,7 +44,6 @@ Use a real iPhone to verify remote push from Apple's servers, iCloud, Apple Pay,
 
 ## Compiler, debugger and performance
 
-- Run `pomekit see --shot /absolute/path.png` for an accessibility snapshot and image together. Check an app-specific element before calling a launch successful.
 - Run `pomekit profile 5` during an interaction for container counters and `pomekit ls --json` for fleet capacity. Full-resolution frame tests live in the repository under `bench/`.
 - Run `pomekit swift test --enable-code-coverage` for Linux package tests and `pomekit test` for iOS tests. Inspect a running iOS app with `pomekit debug --batch -o 'thread list' -o 'process detach'`. Detach to resume the app. Debug a Linux executable with `pomekit tool lldb`.
-- `pomekit platforms` shows Apple SDKs. `pomekit swiftc --platform macos -emit-object View.swift -o View.o` cross-compiles without booting a phone. `pomekit inspect` reports the actual platform in a linked executable. Compilation alone does not establish that an app runs or can ship.
+- `pomekit platforms` shows Apple SDKs. `pomekit swiftc --platform macos -emit-object View.swift -o View.o` cross-compiles without booting a phone. Read the platform with `pomekit tool llvm-objdump --macho --private-headers Sample`. Compilation alone does not establish that an app runs or can ship.

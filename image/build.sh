@@ -34,7 +34,7 @@ case "$what" in
     expo=$(node -p 'require(require.resolve("expo/package.json",{paths:[process.cwd()]})).version.split(".")[0]' 2>/dev/null) || expo=
     if [ -n "$expo" ] && [ "$expo" -lt 58 ]; then
         echo "pomekit: Expo $expo was made for iOS 26's SDK: marking the app as built with it, or iOS 27 would stop it at launch"
-        /pomekit/image/macho.py /out/*.app 26.0
+        /pomekit/image/macho.py /out/*.app
     fi ;;
   tests)        # its test bundles, built and not run: an .xctestrun with its products, or a package's .xctest bundles
     project=(); for p in *.xcworkspace *.xcodeproj; do [ ! -e "$p" ] || { [[ $p = *.xcworkspace ]] && project=(-workspace "$p") || project=(-project "$p"); break; }; done

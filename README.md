@@ -2,22 +2,21 @@
 
 [![Tests](https://github.com/0xdaniell/pomekit/actions/workflows/test.yml/badge.svg)](https://github.com/0xdaniell/pomekit/actions/workflows/test.yml)
 
-Build Apple software on x86-64 Linux. Run an iOS 27 app, read the screen, and drive it from the terminal. Give each worktree its own iPhone. No macOS guest, port allocation or permanent service is required.
+PomeKit gives each Linux worktree its own disposable iPhone and Metro server. It installs [x86Sim](https://github.com/x86sim/x86sim), shares native builds where safe, and limits the memory and disk used by concurrent sessions. x86Sim provides the simulator, project generator, app builder, debugger and UI actions. Agents can use x86Sim’s own CLI or MCP directly when they don’t need isolated workspaces.
 
-<img align="right" width="160" alt="The sample SwiftUI counter after tapping Add" src="docs/images/tally.png">
+<img align="right" width="160" alt="The Tally test fixture after tapping Add" src="docs/images/tally.png">
 
 ```sh
-pomekit new Tally && cd Tally
+pomekit new Hello && cd Hello
 pomekit run
-pomekit tap id:add
-pomekit expect id:count --label "Count 1"
 pomekit see --shot result.png
 pomekit -p second run
-pomekit test
 pomekit ls --json
 pomekit -p second down
 pomekit down
 ```
+
+Version 0.2 delegates `new` to `x86sim dev new`. This creates a SwiftUI package with xtool. The hosted XCTest example in the picture lives in [tests/Tally](tests/Tally). Run `python3 tests/e2e.py` from this repository to try it on two phones. For binary metadata, [use LLVM](docs/workflows.md#signing-and-distribution) in place of the former `inspect` JSON command.
 
 In an **Expo or React Native** checkout run `pomekit run` from the app package. Metro supplies edits over a private socket. An Expo debug build can serve multiple worktrees when the native fingerprint matches. Use `pomekit run --release` to embed JavaScript in a Simulator build.
 
@@ -51,7 +50,8 @@ Before setup, `doctor` reports a missing phone image and toolchain. Omit `--xip`
 | Reach a development server from the phone | `pomekit port 3000` |
 | Record a five-second interaction | `pomekit record flow.mp4 5` |
 | Inspect live threads and resume the app | `pomekit debug --batch -o 'thread list' -o 'process detach'` |
-| Inspect an executable or IPA | `pomekit inspect Sample.ipa` |
+| Read Mach-O load commands | `pomekit tool llvm-objdump --macho --private-headers Sample` |
+| List x86Sim actions on this phone | `pomekit x --help` |
 | Sample phone resources | `pomekit profile 10` |
 | Inspect failures | `pomekit logs`, `pomekit logs metro`, `pomekit logs build` |
 | List available SDKs | `pomekit platforms` |

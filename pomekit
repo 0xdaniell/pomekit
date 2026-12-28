@@ -1,52 +1,33 @@
 #!/usr/bin/env python3
-"""PomeKit | Apple development on Linux
+"""PomeKit | isolated x86Sim workspaces on Linux
 
-Without a simulator:
-  pomekit swift test                Linux Swift packages, including code coverage
-  pomekit swiftc --platform ios-simulator -emit-object View.swift -o View.o
-  pomekit tool NAME [args]          lldb, llvm-cov, llvm-profdata, swift-format, swift-demangle
-  pomekit inspect APP_IPA_OR_BINARY     Mach-O platform, SDK and signature metadata as JSON
-  pomekit platforms                 list available SDKs and compiler targets
-  pomekit config                    show paths and limits as JSON
+  pomekit run [DIR] [--force] [--release] [--full|--slim] [--from NAME]
+  pomekit build [DIR] [--release] [--force]       print the Simulator product
+  pomekit test [DIR] [--only-testing TARGET/CLASS/TEST]
+  pomekit up [--full|--slim] [--from NAME]       start a disposable phone
+  pomekit -p NAME COMMAND                        another phone in this checkout
+  pomekit ls [--json]                            phones, resources and capacity
+  pomekit down [--all]                           discard the phone and its data
+  pomekit logs [app|metro|build]                  diagnostics for this checkout
+  pomekit see [--shot OUT.png]                    snapshot with optional 3× image
+  pomekit shot OUT.png [--marks] | record OUT.mp4 SECONDS
+  pomekit port PORT | view | save [--delete] NAME
+  pomekit install APP.app | launch [BUNDLE_ID] [args] | relaunch [BUNDLE_ID]
+  pomekit debug [BUNDLE_ID] [args] | profile [SECONDS]
 
-In an app's checkout (each checkout has its own iPhone; every command finds it by the folder you are in):
-  pomekit run [DIR] [--release] [--full|--slim]     build what changed, start the iPhone, install, open the app, print its screen
-  pomekit see [--shot OUT.png]     accessibility tree and an optional full-resolution screenshot
-  pomekit debug [BUNDLE_ID] --batch -o 'thread list' -o 'process detach'    LLDB on the selected iPhone
-  pomekit profile [SECONDS]         CPU, memory, GPU and available I/O counters as JSON
-  pomekit tap @e12 | tap "Label" | tap id:TESTID       the answer is the screen after it
-  pomekit type "text" [--submit] | swipe up | scroll-to "Label" | fill Email=a@b.c Password=x | press home
-  pomekit wait-for "Label" [--timeout 10] | expect "Total" --contains "42"        exit 1 when it isn't so
-  pomekit open URL                  a link or deep link: myapp://settings
-  pomekit shot OUT.png [--marks]    the screen at its full 3x (with the refs drawn on it)
-  pomekit record OUT.mp4 SECONDS    record while other commands act on the phone
-  pomekit logs [app|metro|build]    the app's log and last crash, Metro's, the last build's
-  pomekit test [DIR] [--only-testing TARGET/CLASS/TEST]            its XCTest and Swift Testing tests; exit 1 when one fails
-  pomekit view                      a link to watch and touch the screen in this machine's browser
-  pomekit down [--all]              end the iPhone (its data goes with it)
+  pomekit COMMAND [args]                         x86Sim on this phone, e.g. tap id:add
+  pomekit x --help                               upstream commands and options
+  pomekit x COMMAND [args]                       bypass PomeKit command names
 
-More:
-  pomekit up [--slim|--full] [--from NAME] an iPhone without an app            pomekit build [DIR] [--release] prints the .app
-  pomekit launch [BUNDLE_ID] [args] open an app; the answer is its first screen
-  pomekit relaunch [BUNDLE_ID]      quit it first: does it keep what it should?
-  pomekit new NAME                  a new SwiftUI app with tests, ready to run
-  pomekit install APP.app           any arm64 simulator build
-  pomekit port PORT                 the phone's localhost:PORT is this machine's (a local backend)
-  pomekit save NAME                 keep this phone as it is now, signed in and set up: up --from NAME, run --from NAME
-                                   save --delete NAME removes it
-  pomekit ls [--json]               every iPhone, who uses it, what it takes, room for more
-  pomekit -p NAME COMMAND           another iPhone of this checkout (or POMEKIT_PHONE=NAME)
-  pomekit x ...                     any x86Sim command on this phone: x --help lists about 200
-This machine:
-  pomekit setup [--xip XCODE.xip]   install or update; the xip adds the toolchain    pomekit doctor     pomekit gc [--all]
-
-An iPhone ends by itself after 30 minutes without a command, or when the machine runs short of memory (the one unused
-longest goes first). The next command says so; `run` starts a new one.
+  pomekit new NAME                               x86Sim's SwiftUI project (xtool)
+  pomekit swift ARGS | swiftc [--platform TARGET] ARGS | tool NAME ARGS
+  pomekit platforms | config | doctor | setup [--xip XCODE.xip] | gc [--all]
 """
 import asyncio
 import concurrent.futures
 import contextlib
 import fcntl
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -233,10 +214,13 @@ class Checkout:
             raise Fail(f"{where} is no folder")
         self.root = Path(git(self.dir, "rev-parse", "--show-toplevel") or self.dir)
         self.rel = self.dir.relative_to(self.root)
+        self.name = f"{slug(self.root.name)}-{short(self.dir, 12)}"
+
+    @cached_property
+    def project(self):
         common = git(self.dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
         repo = Path(common).parent if common else self.root
-        self.name = f"{slug(self.root.name)}-{short(self.dir, 12)}"
-        self.project = f"{slug(repo.name)}-{short(f'{repo}/{self.rel}', 12)}"  # stable compiler and pod cache paths
+        return f"{slug(repo.name)}-{short(f'{repo}/{self.rel}', 12)}"  # stable compiler and pod cache paths
 
     @property
     def js(self):
@@ -816,22 +800,27 @@ def start_metro(c, ident):
 
 
 def answers(sock):
-    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as s:
+    # Wait for Metro’s status marker, not just a successful HTTP header.
+    from http.client import HTTPException, HTTPResponse
+    with contextlib.suppress(OSError, HTTPException), socket.socket(socket.AF_UNIX) as s:
         s.settimeout(5)
         s.connect(str(sock))
         s.sendall(b"GET /status HTTP/1.1\r\nHost: localhost:8081\r\nConnection: close\r\n\r\n")
-        return b" 200 " in s.recv(64)
+        with HTTPResponse(s) as response:
+            response.begin()
+            return response.status == 200 and response.read(128).strip() == b"packager-status:running"
     return False
 
 
 # -- commands
 
-def cmd_run(phone, args):
+def cmd_run(named, args):
     release, force, services = take(args, "--release"), take(args, "--force"), service_mode(args)
     image = saved(args)
     if len(args) > 1 or (args and args[0].startswith("-")):
         raise Fail("usage: pomekit run [DIR] [--release] [--force] [--full|--slim] [--from NAME]")
     c = Checkout(args[0] if args else here())
+    phone = Phone(whose(c, named))
     build = Build(c, "release" if release else "debug")
     with concurrent.futures.ThreadPoolExecutor() as pool:       # the phone boots while the app builds
         up = pool.submit(phone.start, services, image, str(c.dir))
@@ -861,22 +850,6 @@ def cmd_launch(phone, args, again=False):
 
 def cmd_relaunch(phone, args):
     cmd_launch(phone, args, again=True)
-
-
-def cmd_new(_phone, args):
-    """A SwiftUI app with a test target and an asset catalog, as Xcode's own template"""
-    name = one(args, "new NAME")
-    if not re.fullmatch(r"[A-Z][A-Za-z0-9]*", name):
-        like = re.sub(r"[^A-Za-z0-9]", "", name.title() if " " in name else name[:1].upper() + name[1:]).lstrip("0123456789")
-        raise Fail(f"a name of letters and digits, the first one a capital: pomekit new {like or 'MyApp'}")
-    if Path(name).exists():
-        raise Fail(f"{name} exists already")
-    for f in (SRC / "template").rglob("*"):
-        if f.is_file():
-            to = Path(name) / str(f.relative_to(SRC / "template")).replace("__APP__", name)
-            to.parent.mkdir(parents=True, exist_ok=True)
-            to.write_text(f.read_text().replace("__APP__", name).replace("__ID__", name.lower()))
-    print(f"{Path(name).resolve()}: a SwiftUI app and its tests. Next: cd {name} && pomekit run")
 
 
 def install(phone, app):
@@ -964,20 +937,26 @@ def cmd_up(phone, args):
 
 
 def cmd_down(phone, args):
-    names = running() if take(args, "--all") else {phone.name}
+    all_phones = take(args, "--all")
+    if args:
+        raise Fail("usage: pomekit down [--all]")
+    names = running() if all_phones else {phone.name}
     with concurrent.futures.ThreadPoolExecutor() as pool:
         list(pool.map(lambda n: Phone(n).stop(), names))
 
 
-def cmd_build(_phone, args):
+def cmd_build(_named, args):
     release, force = take(args, "--release"), take(args, "--force")
+    if len(args) > 1 or (args and args[0].startswith("-")):
+        raise Fail("usage: pomekit build [DIR] [--release] [--force]")
     print(Build(Checkout(args[0] if args else here()), "release" if release else "debug").app(force))
 
 
-def cmd_test(phone, args):
+def cmd_test(named, args):
     """The project's XCTest and Swift Testing tests. Options (--only-testing A/B/c) go to x86Sim"""
     where = args.pop(0) if args and not args[0].startswith("-") else here()
     build = Build(Checkout(where), "tests")
+    phone = Phone(whose(build.c, named))
     with concurrent.futures.ThreadPoolExecutor() as pool:
         up = pool.submit(phone.start, None, "pomekit:phone", str(Path(where).resolve()))
         run = build.app()
@@ -1034,10 +1013,6 @@ def cmd_logs(phone, args):
     else:
         bundle = phone.note("bundle") or "com.apple.springboard"
         print(phone.x("logs", bundle, *args[1:], check=False).stdout, end="")
-
-
-def cmd_open(phone, args):
-    print(phone.x("openurl", one(args, "open URL")).stdout, end="")
 
 
 def cmd_see(phone, args):
@@ -1166,13 +1141,13 @@ def cmd_ls(_phone, args):
 
 def host_command(what, args):
     if what == "inspect":
-        return subprocess.run([sys.executable, "-I", SRC / "image/macho.py", one(args, "inspect APP_IPA_OR_BINARY")]).returncode
+        raise Fail("use pomekit tool llvm-objdump --macho --private-headers EXECUTABLE (for an IPA, extract its main app first)")
     if what == "config":
         print(json.dumps({"config": str(CONFIG), **CONFIGURED}, indent=2))
     elif what == "platforms":
         for name, (platform, target) in PLATFORMS.items():
             print(f"{name:20} arm64-apple-{target:24} {'installed' if sdk_for(platform).is_dir() else 'missing SDK'}")
-    elif what in ("tool", "swift", "swiftc"):
+    elif what in ("tool", "swift", "swiftc", "new"):
         with lock("cache", shared=True), slot():
             return compiler(what, args)
     else:
@@ -1187,7 +1162,7 @@ PLATFORMS = {
     "watchos": ("WatchOS", "watchos27.0"), "watchos-simulator": ("WatchSimulator", "watchos27.0-simulator"),
     "visionos": ("XROS", "xros27.0"), "visionos-simulator": ("XRSimulator", "xros27.0-simulator"),
 }
-TOOLS = ("swift", "swiftc", "lldb", "llvm-cov", "llvm-profdata", "swift-format", "swift-demangle")
+TOOLS = ("swift", "swiftc", "lldb", "llvm-objdump", "llvm-cov", "llvm-profdata", "swift-format", "swift-demangle")
 
 
 def sdk_for(platform):
@@ -1215,8 +1190,8 @@ def compiler(what, args):
     if root in (Path("/"), Path.home()) or root == HOME or root in HOME.parents:
         raise Fail("run the compiler in a project folder so only that project is mounted")
     # A stable absolute path preserves diagnostics, incremental build records and LLDB paths.
-    return dev("/pomekit/image/compiler", *flags, what, *args, cwd=cwd,
-               mounts=[f"{root}:{root}"], interactive=True).returncode
+    command = ["x86sim", "dev", "new", one(args, "new NAME")] if what == "new" else ["/pomekit/image/compiler", *flags, what, *args]
+    return dev(*command, cwd=cwd, mounts=[f"{root}:{root}"], interactive=True).returncode
 
 
 def cmd_debug(phone, args):
@@ -1335,11 +1310,26 @@ def one(args, usage):
     return args[0]
 
 
+@contextlib.contextmanager
+def using_product():
+    # Keep a product alive from the build through installation. Only the last reader can sweep.
+    try:
+        with lock("cache", shared=True):
+            yield
+    finally:
+        try:
+            with lock("cache", wait=False) as free:
+                if free:
+                    sweep()
+        except (OSError, Fail) as e:
+            say(f"cache cleanup failed: {e} (retry with pomekit gc)")
+
+
 def main():
     args = sys.argv[1:]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # a caller's timeout: clean up as after any other end
     if args in (["--version"], ["version"]):
-        print("PomeKit 0.1.0")
+        print("PomeKit 0.2.0")
         return 0
     if args and args[0] in ("_carry", "_view"):
         return carrier(*args)
@@ -1348,42 +1338,27 @@ def main():
         print(__doc__)
         return 0
     what, *args = args
-    # the phone of the app's folder, wherever in its checkout the command is given
-    paths = args.copy()
-    if args == ["--help"] and what in ("platforms", "config", "doctor", "setup", "gc", "new", "ls"):
-        print(__doc__)
+    command = globals().get(f"cmd_{what}")
+    if (command or what in ("config", "platforms", "new")) and {"-h", "--help"} & set(args):
+        print("\n".join(l for l in __doc__.splitlines() if re.match(rf"  pomekit {what}\b", l)) or __doc__)
         return 0
     if what in ("swift", "swiftc", "tool", "inspect", "platforms", "config", "doctor", "setup", "gc", "new", "ls"):
         return host_command(what, args)
-    if what == "run":
-        saved(paths)
-        for flag in ("--force", "--slim", "--full", "--release"):
-            take(paths, flag)
-    checkout = Checkout(paths[0] if what in ("run", "test") and paths and not paths[0].startswith("-") else here())
-    phone = Phone(whose(checkout, named))
-    if what == "x" and args[:1] == ["dev"]:
-        raise Fail("the toolchain is not in the iPhone: pomekit build, run and test use it for you (pomekit new NAME starts a project)")
-    if what == "x":
-        return phone.x(*args, capture=False, check=False, stdin=None).returncode
-    command = globals().get(f"cmd_{what}")
-    if command and {"-h", "--help"} & set(args):
-        print("\n".join(l for l in __doc__.splitlines() if re.match(rf"  pomekit {what}\b", l)) or __doc__)
-        return 0
+    if what in ("run", "build", "test"):
+        # Only the project commands accept DIR. Resolve it once, after parsing their options.
+        with using_product():
+            return command(named, args)
+    phone = Phone(whose(Checkout(here()), named))
+    if what == "install":
+        with using_product():
+            return cmd_install(phone, args)
     if command:
-        if what in ("run", "build", "test", "install"):
-            # Keep a product alive across the gap between returning its path and using it on a phone.
-            try:
-                with lock("cache", shared=True):
-                    return command(phone, args) or 0
-            finally:
-                try:
-                    with lock("cache", wait=False) as free:
-                        if free:
-                            sweep()
-                except (OSError, Fail) as e:
-                    say(f"cache cleanup failed: {e} (retry with pomekit gc)")
-        return command(phone, args) or 0
-    return phone.x(what, *args, capture=False, check=False, stdin=None).returncode      # tap, type, swipe, expect, ...
+        return command(phone, args)
+    if what != "x":
+        args.insert(0, "openurl" if what == "open" else what)
+    if args[:1] == ["dev"]:
+        raise Fail("the toolchain runs outside the phone: pomekit build, run, test or new NAME")
+    return phone.x(*args, capture=False, check=False, stdin=None).returncode
 
 
 def whose(checkout, named):

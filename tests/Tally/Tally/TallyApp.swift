@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct __APP__App: App {
+struct TallyApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
     }

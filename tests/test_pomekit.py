@@ -43,6 +43,40 @@ class Temp(unittest.TestCase):
 
 
 class Checkouts(Temp):
+    def test_phone_actions_use_only_the_checkout_and_forward_upstream_flags(self):
+        phone = mock.Mock()
+        phone.x.return_value.returncode = 7
+        with mock.patch.object(m, "git", return_value=str(self.d)) as git, mock.patch.object(m, "here", return_value=self.d), \
+                mock.patch.object(m, "Phone", return_value=phone), mock.patch.dict(m.os.environ, {"POMEKIT_PHONE": ""}):
+            for args, upstream in [
+                (["tap", "two words", "--after", "diff"], ("tap", "two words", "--after", "diff")),
+                (["x", "launch", "com.example.Web", "--help"], ("launch", "com.example.Web", "--help")),
+                (["open", "sample://hello"], ("openurl", "sample://hello")),
+            ]:
+                git.reset_mock()
+                with mock.patch.object(sys, "argv", ["pomekit", *args]):
+                    self.assertEqual(m.main(), 7)
+                git.assert_called_once_with(self.d, "rev-parse", "--show-toplevel")
+                phone.x.assert_called_with(*upstream, capture=False, check=False, stdin=None)
+
+    def test_mistyped_down_does_not_discard_any_phone(self):
+        with mock.patch.object(m, "running") as phones, mock.patch.object(m.Phone, "stop") as stop:
+            with self.assertRaises(m.Fail):
+                m.cmd_down(mock.Mock(), ["--all", "--typo"])
+            with mock.patch.object(sys, "argv", ["pomekit", "down", "--all", "--help"]), mock.patch("builtins.print"):
+                self.assertEqual(m.main(), 0)
+            phones.assert_not_called()
+            stop.assert_not_called()
+
+    def test_metro_must_finish_its_status_response(self):
+        import io
+        for body, ready in [(b"", False), (b"warming up", False), (b"packager-status:running", True)]:
+            with mock.patch.object(m.socket, "socket") as socket:
+                sock = socket.return_value.__enter__.return_value
+                sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+                self.assertEqual(m.answers("metro.sock"), ready)
+
+
     def test_commands_from_package_subfolders_find_the_app(self):
         for name, manifest in (("swift", "Package.swift"), ("js", "package.json")):
             d = self.d / name
@@ -277,13 +311,47 @@ class Setup(Temp):
             self.assertFalse(stamp.exists())
 
 
-class SdkStamp(unittest.TestCase):
+class SdkStamp(Temp):
+    def test_only_patch_simulator_copies_that_require_a_lower_sdk(self):
+        import plistlib
+        import struct
+        s = load("macho", ROOT / "image/macho.py")
+        app = self.d / "Demo.app"
+        app.mkdir()
+        (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Demo"}))
+        binary = app / "Demo"
+        def executable(sdk):
+            return struct.pack("<14I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 24, 0, 0, 0x32, 24, 7, 15 << 16, sdk << 16, 0)
+        for sdk in (25, 26, 27):
+            binary.write_bytes(executable(sdk))
+            s.main(app)
+            self.assertEqual(binary.read_bytes(), executable(min(sdk, 26)))
+        outside = self.d / "original"
+        binary.rename(outside)
+        outside.write_bytes(executable(27))
+        binary.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            s.main(app)
+        self.assertEqual(outside.read_bytes(), executable(27))
+
+
+    def test_duplicate_build_versions_fail_before_writing(self):
+        import struct
+        s = load("macho", ROOT / "image/macho.py")
+        data = bytearray(struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 2, 48, 0, 0))
+        for platform in [7, 7]:
+            data += struct.pack("<6I", 0x32, 24, platform, 15 << 16, 27 << 16, 0)
+        original = bytes(data)
+        with self.assertRaises(ValueError):
+            s.stamp(data)
+        self.assertEqual(data, original)
+
     def test_only_the_sdk_changes(self):
         import struct
         s = load("macho", ROOT / "image/macho.py")
         head = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 2, 40, 0, 0) + struct.pack("<4I", 0x1D, 16, 0, 0)
         data = bytearray(head + struct.pack("<6I", 0x32, 24, 7, 15 << 16, 27 << 16 | 3 << 8, 0) + b"code")
-        s.stamp(data, "26.0")
+        s.stamp(data)
         self.assertEqual(bytes(data), head + struct.pack("<6I", 0x32, 24, 7, 15 << 16, 26 << 16, 0) + b"code")
 
 

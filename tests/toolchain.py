@@ -2,9 +2,7 @@
 """Exercise the compiler, linker and debugger from an empty project. Does not boot a phone."""
 import json
 from pathlib import Path
-import plistlib
 import struct
-import zipfile
 import subprocess
 import tempfile
 import time
@@ -73,15 +71,11 @@ def main():
             actual, minimum, sdk = platform(d / name)
             if actual != code or minimum >> 16 != 27 or sdk >> 16 != 27:
                 raise ValueError(f"{name}: unexpected platform, deployment target or SDK: {actual}, {minimum}, {sdk}")
-            check(d, "inspect", name, expected=f'"platform": "{name}"')
             print(json.dumps({"platform": name, "id": actual, "seconds": seconds, "sdk": sdk}), flush=True)
-        # A fixture for inspecting archives, deliberately unsigned and never installed.
-        with zipfile.ZipFile(d / "Sample.ipa", "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("Payload/Sample.app/Info.plist", plistlib.dumps(
-                dict(CFBundleIdentifier="example.sample", CFBundleExecutable="Sample")))
-            archive.write(d / "ios", "Payload/Sample.app/Sample")
-        check(d, "inspect", "Sample.ipa", expected='"platform": "ios"')
-        print(json.dumps({"ipa": "read iOS device target from an unsigned archive fixture"}), flush=True)
+        check(d, "tool", "llvm-objdump", "--macho", "--private-headers", "ios", expected="LC_BUILD_VERSION")
+        check(d, "new", "Starter")
+        if not all((d / "Starter" / name).is_file() for name in ("xtool.yml", "Package.swift")):
+            raise ValueError("x86sim dev new did not produce an xtool project")
         check(d, "tool", "lldb", "--batch", "-o", "target create ios-simulator", "-o", "image list", expected="arm64")
         (d / "main.swift").write_text('print("debug output")\n')
         check(d, "swiftc", "-g", "main.swift", "-o", "hello")

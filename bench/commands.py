@@ -6,6 +6,7 @@ BASE must speak this version's phone protocol (see bench/README.md).
 import argparse
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -36,8 +37,7 @@ def main():
     if json.loads(subprocess.check_output([CLI, "ls", "--json"]))["phones"]:
         parser.error("wait for the other phones to finish to measure exactly two")
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run([CLI, "new", "Probe"], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
-        app = Path(tmp) / "Probe"
+        app = shutil.copytree(CLI.parent / "tests/Tally", Path(tmp) / "Tally")
         try:
             for extra in ([], ["-p", "twin"]):
                 subprocess.run([CLI, *extra, "up"], cwd=app, check=True, stdout=subprocess.DEVNULL)

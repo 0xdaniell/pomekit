@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import struct
 import sys
@@ -19,8 +20,7 @@ def main():
     parser.add_argument("--artifacts", type=Path, help="keep the full-resolution screenshot and recording here")
     output = parser.parse_args().artifacts
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
-        subprocess.run([POMEKIT, "new", "Tally"], cwd=d, check=True)
-        d = Path(d) / "Tally"
+        d = shutil.copytree(POMEKIT.parent / "tests/Tally", Path(d) / "Tally")
         view, files = d / "Tally/ContentView.swift", sorted(p.name for p in d.iterdir())
         good_code = view.read_text()
 

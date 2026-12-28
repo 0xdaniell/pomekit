@@ -1,5 +1,5 @@
 import Testing
-@testable import __APP__
+@testable import Tally
 
 @Test func addsOne() {
     #expect(next(1) == 2)

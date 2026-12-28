@@ -78,13 +78,13 @@ class Tools(Temp):
         import struct
         macho = load("macho", ROOT / "image/macho.py")
         data = bytearray(struct.pack("<14I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 24, 0, 0, 0x32, 24, 2, 27 << 16, 27 << 16 | 3 << 8, 0))
-        self.assertEqual(macho.describe(data)["platform"], "ios")
-        self.assertEqual(macho.describe(data)["sdk"], "27.3")
+        original = bytes(data)
         with self.assertRaises(ValueError):
-            macho.stamp(data, "26.0")
+            macho.stamp(data)
+        self.assertEqual(data, original)
         for length in (0, 31, 40, 55):
             with self.assertRaises(ValueError):
-                macho.describe(data[:length])
+                macho.stamp(data[:length])
 
     def test_service_profiles_are_explicit(self):
         self.assertIsNone(m.service_mode([]))
@@ -134,32 +134,6 @@ class Tools(Temp):
         for bad in ('{', '[]', '{"state":"working"}', '{"state":"done","failed":[1]}'):
             progress.write_text(bad)
             self.assertFalse(setup.translated())
-
-    def test_ipa_inspection_only_reads_top_level_app(self):
-        import plistlib
-        import struct
-        import zipfile
-        macho = load("archive", ROOT / "image/macho.py")
-        path = self.d / "example.ipa"
-        info = plistlib.dumps(dict(CFBundleIdentifier="example.test", CFBundleExecutable="Demo"))
-        program = struct.pack("<14I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 24, 0, 0, 0x32, 24, 2, 27 << 16, 27 << 16, 0)
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("Payload/Demo.app/Info.plist", info)
-            z.writestr("Payload/Demo.app/Demo", program)
-            z.writestr("Payload/Demo.app/embedded.mobileprovision", b"placeholder")
-            z.writestr("Payload/Demo.app/Watch/Other.app/Info.plist", b"not the app")
-        before = path.read_bytes()
-        result = macho.inspect_ipa(path)
-        self.assertEqual(result["bundle"], "example.test")
-        self.assertEqual(result["platform"], "ios")
-        self.assertTrue(result["profile_present"])
-        self.assertFalse(result["code_signature_command"])
-        self.assertEqual(path.read_bytes(), before)
-        self.assertFalse((self.d / "Payload").exists())
-        with zipfile.ZipFile(path, "a") as z:
-            z.writestr("Payload/Second.app/Info.plist", info)
-        with self.assertRaisesRegex(ValueError, "one top-level"):
-            macho.inspect_ipa(path)
 
     def test_wait_out_transient_pressure_but_bound_sustained_stalls(self):
         with mock.patch.object(m.time, "sleep") as pause, mock.patch.object(m, "stalled", side_effect=[7, 6, 2]):

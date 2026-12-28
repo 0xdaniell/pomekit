@@ -1,6 +1,5 @@
 # PomeKit architecture
 
-
 ```text
 checkout ── overlay ──► build container ──► shared app products ────┐
     │                                                             ▼
@@ -10,6 +9,12 @@ checkout ── overlay ──► build container ──► shared app products 
 ```
 
 [x86Sim](https://github.com/x86sim/x86sim) runs Apple's arm64 Simulator programs on an x86-64 Linux host. Darling supplies the Darwin system interface, dynarmic translates code and metal2vulkan submits graphics work to Vulkan. PomeKit manages installation, builds, phone isolation, resource limits and the command-line workflow. The [benchmark guide](../bench/README.md) describes what was measured.
+
+## What belongs here
+
+x86Sim owns device commands and MCP. PomeKit passes through actions, standard input and exit status to the selected phone. `pomekit x COMMAND` resolves name collisions. Project creation and builds use `x86sim dev` inside the compiler image. Direct actions skip the Git lookup for the shared build cache.
+
+Keep changes that apply to a single normal x86Sim installation upstream. [Metro root checks](https://github.com/x86sim/x86sim/pull/1047) prevent reuse across projects. Concurrent sessions still require separate listeners. [Linux Expo plugins](https://github.com/x86sim/x86sim/pull/1049) can replace [the local bridge](../image/expo-plugin) once a pinned release includes the fix and passes the affected app builds without the bridge. [Checking process survival](https://github.com/x86sim/x86sim/pull/1050) is useful alongside the foreground bundle and screen checks in `run`.
 
 ## Two independent execution paths
 
@@ -47,7 +52,7 @@ For older Expo apps lacking a scene lifecycle, iOS 27's launch checks caused a f
 
 The cache sweep retains recent build directories up to 24 GiB and finished applications up to 6 GiB. One oversized newest app can survive so it can be installed. ccache has an 8 GB target. npm, CocoaPods, SwiftPM and inactive Metro caches each get a 2 GiB threshold, checked at most once per hour after use. The thresholds apply during cleanup. A build in progress can temporarily exceed them. A partial build without a size record is measured on the next sweep. Files owned by container-only users are measured inside a rootless container. `pomekit gc --all` also discards reusable build and compiler caches when idle. It preserves the SDK, runtime, Xcode archive, worktree dependencies and saved phones.
 
-Each checkout has one Metro server in a separate container. Its socket is forwarded to port 8081 inside each participating phone. It exits about a minute after the last phone stops using it. The host only opens a loopback listener for the optional viewer. These containers share a user's cache, application products and socket directory. They are intended for cooperating agents of one user. Do not rely on them for isolation between mutually untrusted tenants.
+Each checkout has one Metro server in a separate container. The CLI waits for the complete `packager-status:running` response. It forwards that socket to port 8081 inside each participating phone. It exits about a minute after the last phone stops using it. The host only opens a loopback listener for the optional viewer. These containers share a user's cache, application products and socket directory. They are intended for cooperating agents of one user. Do not rely on them for isolation between mutually untrusted tenants.
 
 ## Alternatives and limits
 

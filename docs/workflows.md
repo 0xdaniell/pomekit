@@ -16,7 +16,7 @@ pomekit tool lldb --batch -o 'settings set target.disable-aslr false' \
 
 The SwiftPM commands build Linux products. Replace the example names with those of your package. Source breakpoints and coverage apply to that host build. Use `pomekit test` for supported XCTest and Swift Testing targets running inside iOS. The two environments can differ in available modules, platform checks, paths and behavior.
 
-For a SwiftUI app with a test target use `pomekit new Tally`. In an existing iOS project run `pomekit build` to get an arm64 Simulator application. `pomekit run` also boots a phone, installs and opens the app, then prints an accessibility snapshot. `pomekit logs build` gives the complete build log. Xcode projects with custom shell phases, private tools or unsupported plugins may need additional work.
+Start with `pomekit new Hello && cd Hello`. The generated xtool project has no hosted test target. Use `pomekit run` inside it. For an example with hosted tests, copy [Tally](../tests/Tally) into a scratch directory and run `pomekit test` inside the copy. In an existing iOS project run `pomekit build` to get an arm64 Simulator application. `pomekit run` also boots a phone, installs and opens the app, then prints an accessibility snapshot. `pomekit logs build` gives the complete build log. Xcode projects with custom shell phases, private tools or unsupported plugins may need additional work.
 
 ## Building for other targets
 
@@ -31,7 +31,7 @@ import SwiftUI
 
 ```sh
 pomekit swiftc --platform macos -parse-as-library App.swift -o Sample
-pomekit inspect Sample
+pomekit tool llvm-objdump --macho --private-headers Sample
 pomekit tool lldb --batch -o 'target create Sample' -o 'image list'
 ```
 
@@ -83,6 +83,6 @@ The default uses minimal in-memory system symbols because the debugger cannot se
 
 ## Signing and distribution
 
-`pomekit inspect APP_IPA_OR_BINARY` reads the platform and SDK of thin arm64 executables and reports presence of a code signature load command and, for bundles, a provisioning profile file. For an IPA it reads only the top-level application in the archive without extracting files. Embedded watch apps and extensions need separate checks. It does **not** verify the signature, identity, profile, entitlements or eligibility for a store. A Simulator product is unsuitable for a device or TestFlight even if the linker emitted an ad hoc signature.
+Use `pomekit tool llvm-objdump --macho --private-headers Sample` on an executable in the current project. Read `LC_BUILD_VERSION` for platform and SDK. For an IPA use `unzip -Z1 Sample.ipa` to locate the top-level app and its embedded profile, then extract the executable named by its Info.plist into a temporary project directory. Version 0.2 drops the archive inspector and its JSON format. A signature load command or embedded profile alone cannot establish signing identity or eligibility for distribution. A Simulator product is unsuitable for a device or TestFlight even if the linker emitted an ad hoc signature.
 
 [xtool](https://github.com/xtool-org/xtool) and [x86Sim's device path](https://github.com/x86sim/x86sim/tree/main/tools/launcher/core/src/dev/device) have device installation workflows. They need separately authorized hardware, profiles and account access. PomeKit does not mount USB devices, manage Apple accounts or request signing material. For release delivery use a trusted signing environment and follow [Apple's upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/). Expo teams can keep their existing [EAS build workflow](https://docs.expo.dev/build/introduction/). Keep private keys and signed artifacts out of shared phone images and CI logs.
