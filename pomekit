@@ -124,6 +124,10 @@ class Fail(Exception):
     """What went wrong and what to do about it: the whole message an agent gets"""
 
 
+class LauncherFailure(Fail):
+    """The container stopped before the phone became ready."""
+
+
 def say(*a):
     print(*a, file=sys.stderr, flush=True)
 
@@ -355,15 +359,15 @@ class Phone:
 
     def start(self, services=None, image="pomekit:phone", where=""):
         """Boots it, unless it runs. The container's own supervisor (image/supervise.py) does the rest."""
-        # Under heavy load the launcher can time out before its shell starts. Retry once
-        # with a fresh container. Only one caller can replace a failed boot for this phone.
+        # Only retry a known failure from this boot, before the caller can use the phone.
+        # An old "ended" note must never trigger replacement on a new admission error.
         with lock(f"boot-{self.name}"):
             try:
                 self._boot(services, image, where)
-            except Fail:
-                if "Timed out waiting for shellspawn in container" not in self.note("ended"):
+            except LauncherFailure as exc:
+                if not re.search(r"Timed out waiting for shellspawn in container|simhost: launchd_sim killed by signal 11\b", str(exc)):
                     raise
-                say("the phone launcher timed out waiting for shellspawn. Retrying once in a fresh container")
+                say(f"{exc}. Retrying once in a fresh container")
                 self.stop()
                 self._boot(services, image, where)
 
@@ -384,7 +388,7 @@ class Phone:
         t = time.monotonic()
         while not (self.dir / "ready").exists():
             if (why := self.note("ended")) or not self.up():
-                raise Fail(f"the iPhone did not start: {why or 'its container ended'}")
+                raise LauncherFailure(f"the iPhone did not start: {why or 'its container ended'}")
             if time.monotonic() - t > 300:
                 self.stop()
                 raise Fail("the iPhone did not reach its home screen in 5 minutes: pomekit doctor")

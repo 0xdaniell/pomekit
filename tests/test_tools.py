@@ -193,25 +193,30 @@ class Tools(Temp):
         copy.write_text("changed")
         self.assertEqual((catalog / "Contents.json").read_text(), "{}")
 
-    def test_retry_a_timed_out_launcher_only_once(self):
+    def test_retry_only_an_early_launcher_failure_and_only_once(self):
         phone = m.Phone("tests")
-        with mock.patch.object(m, "HOME", self.d), mock.patch.object(phone, "_boot") as boot, \
-                mock.patch.object(phone, "stop") as stop, mock.patch.object(phone, "note") as note:
-            note.return_value = "it did not boot: Timed out waiting for shellspawn in container"
-            boot.side_effect = [m.Fail("timed out"), None]
-            phone.start("full", "pomekit:phone", "/project")
-            self.assertEqual(boot.call_args_list, [mock.call("full", "pomekit:phone", "/project")] * 2)
-            stop.assert_called_once()
-            boot.reset_mock()
-            boot.side_effect = m.Fail("failed")
-            with self.assertRaises(m.Fail):
-                phone.start()
-            self.assertEqual(boot.call_count, 2)
-            note.return_value = "out of memory"
-            stop.reset_mock()
-            with self.assertRaises(m.Fail):
-                phone.start()
-            stop.assert_not_called()
+        for cause in ("Timed out waiting for shellspawn in container",
+                      "simhost: launchd_sim killed by signal 11 (logs: launcher)"):
+            error = m.LauncherFailure(f"the iPhone did not start: it did not boot: {cause}")
+            with self.subTest(cause=cause), mock.patch.object(m, "HOME", self.d), \
+                    mock.patch.object(phone, "_boot") as boot, mock.patch.object(phone, "stop") as stop:
+                boot.side_effect = [error, None]
+                phone.start("full", "pomekit:phone", "/project")
+                self.assertEqual(boot.call_args_list, [mock.call("full", "pomekit:phone", "/project")] * 2)
+                stop.assert_called_once()
+                boot.reset_mock()
+                boot.side_effect = error
+                with self.assertRaises(m.Fail):
+                    phone.start()
+                self.assertEqual(boot.call_count, 2)
+                stop.reset_mock()
+                for failure in (m.LauncherFailure("the iPhone did not start: out of memory"),
+                                m.LauncherFailure("simhost: launchd_sim killed by signal 110"),
+                                m.Fail("no room for another iPhone")):
+                    boot.side_effect = failure
+                    with mock.patch.object(phone, "note", return_value=cause), self.assertRaises(m.Fail):
+                        phone.start()
+                stop.assert_not_called()
 
     def test_full_service_phones_reserve_more_memory_until_ready(self):
         with mock.patch.object(m, "NET", self.d):
