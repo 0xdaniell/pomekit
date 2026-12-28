@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run the Linux toolchain. For an Apple target, take SwiftShims and clang
+# resources from that SDK so Linux dispatch headers cannot shadow Apple's.
+set -eu
+export PATH="/root/.local/share/x86sim-dev/swift/usr/bin:$PATH"
+if [[ $1 != --sdk ]]; then
+    exec "$@"
+fi
+sdk=/root/$2
+target=$3
+shift 3
+res=/root/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift
+program=$1
+shift
+exec "$program" -target "$target" -sdk "$sdk" -resource-dir "$res" \
+    -Isystem "$sdk/usr/lib/swift/shims" -Xfrontend -enable-cross-import-overlays \
+    -use-ld=lld -ld-path=/root/.swiftpm/swift-sdks/darwin.artifactbundle/toolset/bin/ld64.lld \
+    -Xclang-linker -resource-dir -Xclang-linker "$res/clang" \
+    -Xclang-linker -isysroot -Xclang-linker "$sdk" "$@"

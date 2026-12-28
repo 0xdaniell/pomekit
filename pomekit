@@ -1,0 +1,1301 @@
+#!/usr/bin/env python3
+"""PomeKit | Apple development on Linux
+
+Without a simulator:
+  pomekit swift test                Linux Swift packages, including code coverage
+  pomekit swiftc --platform ios-simulator -emit-object View.swift -o View.o
+  pomekit tool NAME [args]          lldb, llvm-cov, llvm-profdata, swift-format, swift-demangle
+  pomekit inspect APP_OR_BINARY     Mach-O platform, SDK and signature metadata as JSON
+  pomekit platforms                 list available SDKs and compiler targets
+  pomekit config                    show paths and limits as JSON
+
+In an app's checkout (each checkout has its own iPhone; every command finds it by the folder you are in):
+  pomekit run [DIR] [--release]     build what changed, start the iPhone, install, open the app, print its screen
+  pomekit see [--shot OUT.png]     accessibility tree and an optional screenshot in a single request
+  pomekit profile [SECONDS]         CPU, memory, GPU and available I/O counters as JSON
+  pomekit tap @e12 | tap "Label" | tap id:TESTID       the answer is the screen after it
+  pomekit type "text" [--submit] | swipe up | scroll-to "Label" | fill Email=a@b.c Password=x | press home
+  pomekit wait-for "Label" [--timeout 10] | expect "Total" --contains "42"        exit 1 when it isn't so
+  pomekit open URL                  a link or deep link: myapp://settings
+  pomekit shot OUT.png [--marks]    the screen at its full 3x (with the refs drawn on it)
+  pomekit record OUT.mp4 SECONDS    record while other commands act on the phone
+  pomekit logs [app|metro|build]    the app's log and last crash, Metro's, the last build's
+  pomekit test [DIR] [--only-testing TARGET/CLASS/TEST]            its XCTest and Swift Testing tests; exit 1 when one fails
+  pomekit view                      a link to watch and touch the screen in this machine's browser
+  pomekit down [--all]              end the iPhone (its data goes with it)
+
+More:
+  pomekit up [--slim] [--from NAME] an iPhone without an app            pomekit build [DIR] [--release] prints the .app
+  pomekit launch [BUNDLE_ID] [args] open an app; the answer is its first screen
+  pomekit relaunch [BUNDLE_ID]      quit it first: does it keep what it should?
+  pomekit new NAME                  a new SwiftUI app with tests, ready to run
+  pomekit install APP.app           any arm64 simulator build
+  pomekit port PORT                 the phone's localhost:PORT is this machine's (a local backend)
+  pomekit save NAME                 keep this phone as it is now, signed in and set up: up --from NAME, run --from NAME
+                                   save --delete NAME removes it
+  pomekit ls [--json]               every iPhone, who uses it, what it takes, room for more
+  pomekit -p NAME COMMAND           another iPhone of this checkout (or POMEKIT_PHONE=NAME)
+  pomekit x ...                     any x86Sim command on this phone: x --help lists about 200
+This machine:
+  pomekit setup [--xip XCODE.xip]   install or update; the xip adds the toolchain    pomekit doctor     pomekit gc [--all]
+
+An iPhone ends by itself after 30 minutes without a command, or when the machine runs short of memory (the one unused
+longest goes first). The next command says so; `run` starts a new one.
+"""
+import asyncio
+import concurrent.futures
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+SRC = Path(__file__).resolve().parent
+X86SIM = "0.22.2"
+X86SIM_SHA = "eb8ec69c8b0ad67a10480b18b3aa99b9e33505a4be708a9f80be4bcdc02e2345"
+X86SIM_URL = f"https://github.com/x86sim/x86sim/releases/download/v{X86SIM}/x86sim-{X86SIM}-x86_64.AppImage"
+IOS, RUNTIME, AOT = "24B8117", "ios-27.2-24B8117-arm64", "jc-24B8117"       # iOS 27.2
+ANGELS = (f"/work/data/runtimes/{RUNTIME}/extracted/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime"
+          "/Contents/Resources/RuntimeRoot/System/Library/LaunchAngels")
+
+CONFIG = Path(os.environ.get("POMEKIT_CONFIG") or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pomekit/config.toml")
+
+
+def settings(path, env):
+    data = tomllib.loads(path.read_text()) if path.exists() else {}
+    limits = {"idle": (1800, 1, 86400), "builds": (2, 1, 16), "jobs": (max(2, (os.cpu_count() or 4) - 2), 1, 4096)}
+    unknown = data.keys() - {"home", "network", *limits}
+    if unknown:
+        raise ValueError(f"unknown settings: {', '.join(sorted(unknown))}")
+    def get(key, default):
+        return env.get(f"POMEKIT_{key.upper()}", data.get(key, default))
+    home = get("home", str(Path.home() / ".local/share/pomekit"))
+    if not isinstance(home, str) or not Path(home).expanduser().is_absolute():
+        raise ValueError("home must be an absolute path")
+    network = get("network", "bridge")
+    if network not in ("bridge", "none"):
+        raise ValueError("network must be bridge or none for isolated phones")
+    result = {"home": str(Path(home).expanduser().resolve()), "network": network}
+    for k, (default, low, high) in limits.items():
+        val = str(get(k, default))
+        if not val.isdecimal() or not low <= int(val) <= high:
+            raise ValueError(f"{k} must be an integer between {low} and {high}")
+        result[k] = int(val)
+    return result
+
+
+try:
+    CONFIGURED = settings(CONFIG, os.environ)
+except (OSError, ValueError) as exc:
+    sys.exit(f"pomekit: check {CONFIG} and POMEKIT_* variables: {exc}")
+HOME = Path(CONFIGURED["home"])
+NET = HOME / "net" / "shared"
+XCTEST = HOME / "xctest"        # Apple's test frameworks from the xip, their arm64 half
+PHONE_MB, RESERVE_MB = 2000, 6144       # a phone with an app; what stays free for everything else
+STALLED = 5                             # % of the last 10 s the host waited for memory: no new phone above it
+PHONE_CAP, BUILD_CAP = 4, 16            # GiB, hard limits of one container
+BUILDS = CONFIGURED["builds"]
+IDLE = CONFIGURED["idle"]
+KEEP = {"apps": 6, "builds": 24}        # GB of finished apps and of what their builds left for the next one
+
+# Services an app never asks for that iOS starts at boot anyway: 30 processes, 280 MB a phone. What apps do use stays:
+# location, maps, contacts, calendar, photos, push, media, StoreKit, sharing, Files. --slim drops those too (200 MB).
+DROP = " ".join("com.apple." + s for s in """PosterBoard telephonyutilities.callservicesd passd financed biomed
+    generativeexperiencesd rapportd mobiletimerd dmd UsageTrackingAgent ScreenTimeAgent nanoregistryd nanotimekitcompaniond
+    liveactivitiesd searchd corespotlightservice healthd healthappd finhealthd sensorkitd voiced wcd shazamd translationd
+    mediaanalysisd mediaanalysisd.service merchantd remindd videosubscriptionsd StatusKitAgent intelligencecontextd gamesaved
+    itunescloudd medialibraryd navd Maps.mapssyncd managedconfiguration.profiled""".split())
+
+
+class Fail(Exception):
+    """What went wrong and what to do about it: the whole message an agent gets"""
+
+
+def say(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def docker(*a, check=True, **kw):
+    kw.setdefault("capture_output", True)
+    r = subprocess.run(["docker", *map(str, a)], text=True, **kw)
+    if check and r.returncode:
+        raise Fail(f"docker {a[0]}: {(r.stderr or r.stdout or '').strip()[-800:]}")
+    return r
+
+
+def available_mb():
+    return int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) >> 10
+
+
+def stalled():
+    f = Path("/proc/pressure/memory")
+    return float(f.read_text().split("full avg10=")[1].split()[0]) if f.exists() else 0.0
+
+
+@contextlib.contextmanager
+def lock(name, waiting=None, wait=True, shared=False):
+    """Yields whether it is held: always, unless wait is False"""
+    HOME.mkdir(parents=True, exist_ok=True)
+    # Bound lock files even after thousands of disposable worktrees. Two names in the
+    # same bucket only wait for one another. Keep nested classes in separate buckets.
+    group = name.partition("-")[0]
+    if group in ("build", "deps", "metro", "install", "product", "view", "port"):
+        name = f"{group}-{short(name)[:2]}"
+    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+    with open(HOME / f".{name}.lock", "a") as f:
+        try:
+            fcntl.flock(f, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not wait:
+                yield False
+                return
+            if waiting:
+                say(waiting)
+            fcntl.flock(f, mode)
+        yield True
+
+
+@contextlib.contextmanager
+def slot():
+    """One of BUILDS places to build in: more at once finish later than one after another, and take the memory of phones"""
+    said = False
+    while True:
+        for i in range(BUILDS):
+            with lock(f"slot-{i}", wait=False) as mine:
+                if mine:
+                    yield
+                    return
+        if not said:
+            say(f"{BUILDS} builds are running on this machine: waiting for one to end")
+            said = True
+        time.sleep(1)
+
+
+# -- the checkout
+
+def git(d, *a):
+    r = subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:18] or "app"
+
+
+def short(text, digits=8):
+    return hashlib.sha256(str(text).encode()).hexdigest()[:digits]
+
+
+def native(d):
+    """Is this folder's package an Expo or React Native app?"""
+    try:
+        pkg = json.loads((d / "package.json").read_text())
+        return bool({"expo", "react-native"} & {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}.keys())
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+class Checkout:
+    """The app in a folder. `project` is the same for every worktree of a repository, `name` is this one's own."""
+
+    def __init__(self, where):
+        self.dir = Path(where).resolve()
+        if not self.dir.is_dir():
+            raise Fail(f"{where} is no folder")
+        self.root = Path(git(self.dir, "rev-parse", "--show-toplevel") or self.dir)
+        self.rel = self.dir.relative_to(self.root)
+        common = git(self.dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        repo = Path(common).parent if common else self.root
+        self.name = f"{slug(self.root.name)}-{short(self.dir, 12)}"
+        self.project = f"{slug(repo.name)}-{short(f'{repo}/{self.rel}', 12)}"  # stable compiler and pod cache paths
+
+    @property
+    def js(self):
+        return native(self.dir)
+
+    @property
+    def expo(self):
+        return self.js and '"expo"' in (self.dir / "package.json").read_text()
+
+    # what x86sim dev builds; a package without an app can still be tested
+    KINDS = ("*.xcodeproj", "*.xcworkspace", "Package.swift", "project.yml", "Project.swift", "pubspec.yaml", "*.csproj", "Cargo.toml", "Cartfile")
+
+    def check(self):
+        """Says at once, before a phone starts, that there is no app in this folder, and where there is one"""
+        if self.js or any(p for k in self.KINDS for p in self.dir.glob(k)):
+            return
+        listed = git(self.dir, "ls-files", "-co", "--exclude-standard").splitlines()
+        near = {Path(f).parent for f in listed if Path(f).name == "package.json"}
+        near = {d for d in near if native(self.dir / d)}
+        near |= {q.parent for f in listed for q in Path(f).parents if q.suffix == ".xcodeproj" and "Pods" not in q.parts and q.parent.name != "ios"}
+        near |= {Path(f).parent for f in listed if Path(f).name == "xtool.yml"}
+        raise Fail(f"no iOS app in {self.dir}: no Expo or React Native package.json, Xcode project or Package.swift"
+                   + (". There is one in: " + ", ".join(sorted(map(str, near))[:8]) if near else " (pomekit new NAME makes one)"))
+
+    def tracked(self, path):
+        return bool(git(self.dir, "ls-files", "--", path))
+
+
+# -- iPhones
+
+def running(kind="phone"):
+    out = docker("ps", "--filter", f"label=pomekit={kind}", "--format", "{{.Names}}").stdout
+    return {n.removeprefix("pomekit-") for n in out.split()}
+
+
+def usage(names):
+    """Sample all local cgroups in one interval. Fall back to Docker for remote or older engines."""
+    boxes = [f"pomekit-{n}" for n in names]
+    if not boxes:
+        return {}
+    try:
+        groups = {}
+        lines = docker("inspect", "--format", "{{.Name}} {{.State.Pid}} {{.Id}}", *boxes, check=False).stdout
+        for line in lines.splitlines():
+            name, pid, ident = line.split()
+            path = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
+            if ident not in path or ".." in Path(path).parts:
+                raise ValueError("not a local Docker cgroup")
+            groups[name.removeprefix("/pomekit-")] = Path("/sys/fs/cgroup") / path
+        def cpu(d):
+            return int((d / "cpu.stat").read_text().split("usage_usec ")[1].split()[0])
+        start = time.monotonic()
+        before = {n: cpu(d) for n, d in groups.items()}
+        time.sleep(.12)
+        result = {}
+        for n, d in groups.items():
+            cores = (cpu(d) - before[n]) / 1e6 / (time.monotonic() - start)
+            cached = int((d / "memory.stat").read_text().split("inactive_file ")[1].split()[0])
+            used = max(0, int((d / "memory.current").read_text()) - cached)
+            result[n] = (f"{used >> 20}MiB", f"{cores:.1%}")
+        return result
+    except (OSError, ValueError, IndexError):
+        out = docker("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}", *boxes, check=False).stdout
+        return {n.removeprefix("pomekit-"): (mem.split(" /")[0], cpu) for n, mem, cpu in (l.split("\t") for l in out.splitlines())}
+
+
+def prepare_net():
+    # Host users must not reach the sockets. Inside the bind mount, uid 1000 must
+    # be able to list peers to decide which phone should give back its memory.
+    NET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    NET.parent.chmod(0o700)
+    NET.mkdir(exist_ok=True)
+    NET.chmod(0o755)
+
+
+class Phone:
+    def __init__(self, name):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", name):
+            raise Fail(f"phone name {name!r}: lower-case letters, digits and dashes")
+        self.name, self.box, self.dir = name, f"pomekit-{name}", NET / name
+
+    def note(self, key, value=None):
+        f = self.dir / key
+        if value is None:
+            try:
+                return f.read_text().strip()
+            except FileNotFoundError:
+                return ""
+        f.write_text(value)
+
+    def used(self):
+        with contextlib.suppress(FileNotFoundError):
+            os.utime(self.dir / "use")
+
+    def x(self, *a, check=True, capture=True, on=True, stdin=subprocess.DEVNULL):
+        """An x86Sim command in the phone's container"""
+        self.used()
+        if not (self.dir / "alive").exists():
+            raise Fail(self.gone())
+        r = subprocess.run(["docker", "exec", "-i", self.box, "x86sim", *(["--phone", "phone"] if on else []), *map(str, a)],
+                           text=True, stdin=stdin, capture_output=capture)
+        if r.returncode and ("No such container" in (r.stderr or "") or not self.up()):
+            raise Fail(self.gone())
+        if check and r.returncode:
+            raise Fail(((r.stdout or "") + (r.stderr or "")).strip()[-1500:] or f"{a[0]} failed (exit {r.returncode})")
+        return r
+
+    def up(self):
+        return self.name in running()
+
+    def gone(self):
+        why = self.note("ended")
+        return f"no iPhone here ({self.name})" + (f": it ended because {why}" if why else "") + ". Start it: pomekit run (with an app) or pomekit up"
+
+    def start(self, slim=False, image="pomekit:phone", where=""):
+        """Boots it, unless it runs. The container's own supervisor (image/supervise.py) does the rest."""
+        with lock("admit"):
+            alive = running()
+            if self.name in alive:
+                self.used()
+                if (self.dir / "ready").exists():
+                    return
+            else:
+                self.create(slim, image, where, alive)
+        t = time.monotonic()
+        while not (self.dir / "ready").exists():
+            if (why := self.note("ended")) or not self.up():
+                raise Fail(f"the iPhone did not start: {why or 'its container ended'}")
+            if time.monotonic() - t > 300:
+                self.stop()
+                raise Fail("the iPhone did not reach its home screen in 5 minutes: pomekit doctor")
+            time.sleep(0.2)
+        say(f"iPhone {self.name} is up ({time.monotonic() - t:.0f} s)")
+
+    def create(self, slim, image, where, alive):
+        if docker("image", "inspect", image, check=False).returncode:
+            raise Fail(f"there is no saved phone {image.removeprefix('pomekit-saved:')!r} (pomekit ls)" if "saved" in image else "pomekit is not set up: pomekit setup")
+        # those still booting have not taken their memory yet
+        booting = [n for n in alive if not (NET / n / "ready").exists()]
+        free, need = available_mb() - PHONE_MB * len(booting), PHONE_MB + RESERVE_MB
+        if free < need or stalled() > STALLED:
+            raise Fail(f"no room for another iPhone: {free} MB of memory available, {need} needed"
+                       f"{', and the machine is short of memory right now' if stalled() > STALLED else ''}. "
+                       f"In use: {', '.join(sorted(alive)) or 'none'} (pomekit ls; pomekit -p NAME down for one of yours)")
+        prepare_net()
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir.mkdir(parents=True)
+        self.dir.chmod(0o777)       # the phone's user has another id on this host; NET itself is only ours
+        self.note("use", "")
+        self.note("where", where)
+        run, tmp = "uid=1000,gid=1000", "/run/user/1000"
+        docker("run", "-d", "--rm", "--name", self.box, "--label", "pomekit=phone", "--init", "--hostname", "phone",
+               "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "--security-opt", f"seccomp={seccomp()}", "--network", CONFIGURED["network"],
+               "--memory", f"{PHONE_CAP}g", "--memory-swap", f"{PHONE_CAP}g", "--oom-score-adj", "1000", "--cpus", "8",
+               "--cpu-shares", "512", "--pids-limit", "3000", "--shm-size", "256m", "--device", "/dev/dri/renderD128",
+               # the ring of finished frames, in memory: on a disk its write-back stops the screen for seconds
+               "--tmpfs", f"{tmp}:size=256m,mode=700,{run}", "--tmpfs", f"/work/tmp:size=512m,{run}",
+               "--mount", f"type=tmpfs,destination={ANGELS},tmpfs-mode=1777", "-e", f"ANGELS={ANGELS}",
+               "-v", f"{HOME}/x86sim:/work/data/app:ro", "-v", f"{HOME}/runtimes:/work/data/runtimes:ro",
+               "-v", f"{HOME}/aot:/work/cache/{AOT}:ro", "-v", f"{HOME}/ocr:/work/.cache/x86sim/ocr:ro",
+               "-v", f"{HOME}/angels:/pomekit/angels:ro", "-v", f"{SRC}/image:/pomekit/image:ro", "-v", f"{SRC}/bench:/pomekit/bench:ro",
+               *(["-v", f"{XCTEST}:/pomekit/platforms:ro", "-e", "X86SIM_XCTEST_PLATFORMS=/pomekit/platforms"] if XCTEST.is_dir() else []),
+               "-v", f"{NET}:/net", "-v", f"{HOME}/apps:/apps:ro", "-e", f"A64_DROP={DROP}", "-e", f"POMEKIT_IDLE={IDLE}",
+               *(["-e", "POMEKIT_SLIM=1"] if slim else []), image, "/pomekit/image/supervise.py", "phone", self.name)
+
+    def link(self, port, sock):
+        """The phone's localhost:PORT is that socket in NET"""
+        tmp = self.dir / f".{port}"
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        tmp.symlink_to(f"/net/{sock}")
+        tmp.rename(self.dir / str(port))
+
+    def stop(self):
+        docker("rm", "-f", self.box, check=False)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def seccomp():
+    """Docker's default profile plus personality(ADDR_NO_RANDOMIZE), without which every process translates 2.8 GB of its
+    own. Under a low inotify limit phones get none: one takes up to 70 of the 128 all of a user's programs share."""
+    f = SRC / "image/seccomp.json"
+    if int(Path("/proc/sys/fs/inotify/max_user_instances").read_text()) >= 512:
+        return f
+    p = json.loads(f.read_text())
+    for rule in p["syscalls"]:
+        rule["names"] = [n for n in rule["names"] if n not in ("inotify_init", "inotify_init1")]
+    out = HOME / "seccomp.json"
+    data = json.dumps(p)
+    if not out.exists() or out.read_text() != data:
+        with tempfile.NamedTemporaryFile(mode="w", dir=HOME, delete=False) as f:
+            f.write(data)
+        os.replace(f.name, out)
+    return out
+
+
+# -- builds
+
+def dev(*command, mounts=(), cwd="/src", env=(), name=None, log=None, interactive=False):
+    """A command in the toolchain's container. Its root is this user (rootless Docker), so what it writes is ours.
+    The container ends with this program, or before the next one of its name when this one was killed."""
+    name = f"pomekit-dev-{name or os.getpid()}"
+    docker("rm", "-f", name, check=False)
+    a = ["run", "--rm", "--init", "--label", "pomekit=dev", "--name", name, "--cap-drop", "ALL", "--cap-add", "CHOWN",
+         "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={seccomp()}",
+         "--memory", f"{BUILD_CAP}g", "--memory-swap", f"{BUILD_CAP}g", "--oom-score-adj", "900", "--cpu-shares", "256",
+         "-v", f"{HOME}/dev:/root", "-v", f"{HOME}/x86sim:/x86sim:ro", "-v", f"{SRC}/image:/pomekit/image:ro",
+         "-e", f"XCBUILD_JOBS={CONFIGURED['jobs']}"]
+    for m in mounts:
+        a += ["-v", m]
+    for e in env:
+        a += ["-e", e]
+    if interactive:
+        a += ["-i", *(["-t"] if sys.stdin.isatty() and sys.stdout.isatty() else [])]
+    a += ["-w", cwd, "pomekit:dev", *command]
+    try:
+        if not log:
+            return docker(*a, check=False, capture_output=not interactive)
+        with open(log, "a") as f:
+            return docker(*a, check=False, capture_output=False, stdin=subprocess.DEVNULL, stdout=f, stderr=f)
+    except BaseException:
+        docker("rm", "-f", name, check=False)
+        raise
+
+
+def toolchain():
+    stamp = HOME / "dev/.pomekit"
+    if not stamp.exists():
+        raise Fail("the iOS toolchain is not installed: pomekit setup --xip Xcode_27.xip (from https://developer.apple.com/download/all, "
+                   "a free Apple Account)")
+    return stamp.read_text().strip()
+
+
+class Build:
+    def __init__(self, checkout, kind="debug"):
+        checkout.check()
+        self.c, self.kind = checkout, kind       # debug, release or tests
+        self.base = HOME / "builds" / f"{checkout.project}{'' if kind == 'debug' else '-' + kind}"
+        self.log = self.base / "log"
+        self.at = f"/src/{checkout.project}"
+
+    def key(self):
+        """What the app is made of. A Debug app loads its JavaScript from Metro, so there it is Expo's fingerprint of the
+        native code: an app built for it serves every later edit, worktree and agent. Otherwise it is every file."""
+        if self.kind != "debug" or not self.c.expo:
+            return self.state()
+        r = dev("/pomekit/image/build.sh", "key", mounts=[f"{self.c.root}:{self.at}:ro", *self.links()], cwd=f"{self.at}/{self.c.rel}")
+        h = r.stdout.strip()
+        return hashlib.sha256(f"{h} {toolchain()} {self.c.project}".encode()).hexdigest()[:16] if r.returncode == 0 and h else None
+
+    def state(self):
+        listed = git(self.c.root, "ls-files", "-co", "--exclude-standard", "-z")
+        files = [self.c.root / f for f in listed.split("\0") if f] if listed else [p for p in self.c.root.rglob("*") if p.is_file()]
+        h = hashlib.sha256(f"{self.kind} {toolchain()} {self.c.project}".encode())
+        for f in sorted(files):
+            with contextlib.suppress(OSError):
+                s = f.lstat()
+                h.update(f"{f.relative_to(self.c.root)} {s.st_size} {s.st_mtime_ns} {s.st_ctime_ns}\n".encode())
+        return h.hexdigest()[:16]
+
+    def app(self, force=False):
+        """The .app's folder in HOME/apps, built if need be"""
+        toolchain()
+        with lock(f"build-{self.base.name}", "another build of this project is running: waiting for it"):
+            self.base.mkdir(parents=True, exist_ok=True)
+            if self.c.js:
+                with lock(f"deps-{self.c.name}"):
+                    self.deps()
+            key = self.key()
+            if key and not force and (hit := self.product(HOME / "apps" / key)):
+                os.utime(hit.parent)
+                say(f"nothing to compile: reusing {'tests' if self.kind == 'tests' else 'the built app'}")
+                return hit
+            with slot():
+                need = 6000 if self.c.js else 3000      # measured peaks: 4.1 GB for an Expo app on 20 cores, 0.45 GB for a small Swift one
+                if stalled() > STALLED:
+                    raise Fail("the host is stalled on memory: retry when memory pressure falls (pomekit ls)")
+                if (free := available_mb()) < need:
+                    raise Fail(f"this build needs {need} MiB of memory, {free} are available (pomekit ls shows what pomekit uses)")
+                # If this build fails or is interrupted, the next sweep must count what it left.
+                (self.base / ".size").unlink(missing_ok=True)
+                return self.make(key)
+
+    def deps(self):
+        d = self.c.dir
+        if any((p / "node_modules").exists() for p in [d, *d.parents] if p == self.c.root or self.c.root in p.parents):
+            return
+        say("installing the JavaScript packages")
+        self.log.write_text("")
+        with slot():
+            for _ in range(2):      # a registry drops a download now and then
+                if not dev("/pomekit/image/build.sh", "deps", mounts=[f"{self.c.root}:{self.at}"], cwd=f"{self.at}/{self.c.rel}", log=self.log).returncode:
+                    return
+        for p in [d, *d.parents]:       # there was none before: half of one must not pass for all of it
+            if (p / "node_modules").is_dir() and (p == self.c.root or self.c.root in p.parents):
+                wipe(p / "node_modules")
+        raise Fail(f"installing the packages failed:\n{errors(self.log, self.at, self.c.root)}")
+
+    def make(self, key):
+        t, up, work, keep, out = time.time(), self.base / "up", self.base / "work", self.base / "keep", self.base / "out"
+        say(f"building {self.c.dir.name} ({self.kind}; a first build takes minutes, pomekit logs build shows it)")
+        docker("rm", "-f", f"pomekit-dev-{self.base.name}", check=False)
+        self.move(up, keep)     # of a build that was cut off
+        wipe(up)
+        stamp, last = self.packages(), self.base / "packages"
+        if not last.exists() or last.read_text() != stamp:      # other packages: what their installation left is void
+            for p in list(self.parts(keep)):
+                if not self.compiled(p):
+                    wipe(keep / p)
+            last.write_text(stamp)
+        self.move(keep, up, lambda p: "node_modules" in p.parts)
+        for d in (work, out):
+            wipe_dir(d)
+        up.mkdir(exist_ok=True)
+        self.log.write_text("")
+        vol = f"pomekit-{self.base.name}"
+        docker("volume", "rm", vol, check=False)
+        docker("volume", "create", "--driver", "local", "--opt", "type=overlay", "--opt", "device=overlay", "--opt",
+               f"o=lowerdir={self.c.root},upperdir={up},workdir={work}", vol)
+        # x86Sim locks its folder of build logs for one build at a time: with one for each project, several build at once
+        logs = wipe_dir(self.base / "logs")
+        derived = self.base / "derived"
+        derived.mkdir(exist_ok=True)
+        mounts, cwd = [f"{vol}:{self.at}", f"{out}:/out", f"{logs}:/root/.cache/x86sim/dev", f"{derived}:/root/Library/Developer/Xcode/DerivedData", f"{HOME}/runtimes:/root/x86sim/runtimes:ro", *self.links()], f"{self.at}/{self.c.rel}"
+        try:
+            if self.c.expo and not self.c.tracked("ios"):
+                if (self.c.dir / "ios").exists():
+                    raise Fail(f"{self.c.dir}/ios is generated and not in git: delete it, pomekit makes its own outside the checkout")
+                if dev("/pomekit/image/build.sh", "prebuild", mounts=mounts, cwd=cwd, name=self.base.name, log=self.log).returncode:
+                    raise Fail(f"expo prebuild failed:\n{tail(self.log)}")
+            self.move(keep, up)
+            what = ["build", "--release"] if self.kind == "release" else ["tests" if self.kind == "tests" else "build"]
+            r = dev("/pomekit/image/build.sh", *what, mounts=mounts, cwd=cwd, name=self.base.name, log=self.log)
+            if r.returncode or not self.product(out):
+                raise Fail(f"the build failed:\n{errors(self.log, self.at, self.c.root)}\n(all of it: pomekit logs build)")
+        finally:
+            docker("volume", "rm", vol, check=False)
+            self.move(up, keep)
+            wipe(up)
+            wipe(work)
+        key = key or f"{self.base.name}-{int(time.time())}"         # Expo's fingerprint failed
+        dest = HOME / "apps" / key
+        # A forced rebuild has the same key. Do not replace files during another agent's install or test.
+        with lock(f"product-{key}"):
+            wipe(dest)
+            dest.parent.mkdir(exist_ok=True)
+            out.rename(dest)
+        os.utime(self.base)
+        for d in (self.base, dest):
+            measure_size(d)
+        say(f"built in {time.time() - t:.0f} s")
+        return self.product(dest)
+
+    def product(self, d):
+        kinds = ("*.xctestrun", "*.xctest") if self.kind == "tests" else ("*.app",)
+        return next((p for k in kinds for p in d.glob(k)), None)
+
+    # What a build wrote over the checkout is gone after it, but for this: the compiler's output, and what installing the
+    # pods left in ios/Pods and in node_modules (some download libraries there). The two belong together.
+
+    def packages(self):
+        names = ("package.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock", "package-lock.json", "ios/Podfile", "ios/Podfile.lock")
+        files = [d / n for d in sorted({self.c.root, self.c.dir}) for n in names] + sorted(self.c.root.glob("patches/**/*"))
+        return hashlib.sha256(b"".join(f.read_bytes() for f in files if f.is_file())).hexdigest()
+
+    @staticmethod
+    def compiled(p):
+        return p.name not in ("Pods", "node_modules")
+
+    def parts(self, tree):
+        """The folders in an overlay's upper layer that stay for the next build, relative to it"""
+        mine = {self.c.rel / p for p in (("ios/build", "ios/Pods") if self.c.js else ("build", ".build", "xtool", "DerivedData")) if not self.c.tracked(p)}
+        for at, dirs, _ in os.walk(tree):
+            for d in list(dirs):
+                p = (Path(at) / d).relative_to(tree)
+                if p in mine or d == "node_modules":
+                    dirs.remove(d)
+                    yield p
+
+    def move(self, a, b, which=lambda p: True):
+        for p in [p for p in self.parts(a) if which(p)] if a.exists() else ():
+            wipe(b / p)
+            (b / p).parent.mkdir(parents=True, exist_ok=True)
+            (a / p).rename(b / p)
+
+    def links(self):
+        """A worktree's node_modules is often a link to the main checkout's: that folder has to be there too"""
+        found = {(d / "node_modules").resolve() for d in {self.c.root, self.c.dir} if (d / "node_modules").is_symlink()}
+        return [f"{p}:{p}:ro" for p in found if p.is_dir() and self.c.root not in p.parents]
+
+
+def cache_command(d, *command, writable=False):
+    """Some pods keep their archive uid. Rootless Docker can access those files in its user namespace."""
+    # This fallback only operates on a real subtree of our cache. In particular, never
+    # follow a checkout's symlink or mount a project as a writeable cleanup target.
+    if HOME not in d.parents or d.resolve() != d:
+        raise Fail(f"cannot access {d} as a pomekit cache directory")
+    return docker("run", "--rm", "--read-only", "--network", "none", "--security-opt", "no-new-privileges",
+                  "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "-v", f"{d}:/data:{'rw' if writable else 'ro'}",
+                  "pomekit:dev", *command).stdout
+
+
+def wipe(d):
+    """rm -rf, also through folders without write permission: build tools and overlay mounts leave some"""
+    def allow(f, path, _):
+        os.chmod(os.path.dirname(path), 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+            if f is not os.rmdir:
+                return shutil.rmtree(path)
+        f(path)
+    if d.exists():
+        try:
+            shutil.rmtree(d, onexc=allow)
+        except PermissionError:
+            cache_command(d, "find", "/data", "-mindepth", "1", "-delete", writable=True)
+            d.rmdir()
+
+
+def wipe_dir(d):
+    wipe(d)
+    d.mkdir(parents=True)
+    return d
+
+
+def tail(f, n=25):
+    return "\n".join(Path(f).read_text(errors="replace").splitlines()[-n:]) if Path(f).exists() else ""
+
+
+def errors(log, at="", root=""):
+    """What an agent needs of a build log: the errors with their place in its own checkout, else the end"""
+    lines = [re.sub(r"\x1b\[[\d;]*m", "", l).replace(f"{at}/", f"{root}/" if at else "/") for l in Path(log).read_text(errors="replace").splitlines()]
+    hits = [l for l in dict.fromkeys(lines) if re.search(r"(^|[\s:])(fatal )?error: |undefined symbol|panicked|^\[!\]|^(rsync|cp|mv|ln): ", l)
+            and not re.search(r"warning:|script phase|Please close any|`- error:", l)]
+    placed = [l for l in hits if re.search(r":\d+(:\d+)?: (fatal )?error: ", l)]
+    return "\n".join(l[:400] for l in (placed or hits)[:15]) or tail(log)
+
+
+def measure_size(d):
+    result = subprocess.run(["du", "-sm", d], capture_output=True, text=True)
+    size = (result.stdout if result.returncode == 0 else cache_command(d, "du", "-sm", "/data")).split()
+    if not size or not size[0].isdigit():
+        raise Fail(f"could not measure {d}: check disk space and permissions with pomekit doctor")
+    (d / ".size").write_text(size[0])
+    return int(size[0])
+
+
+def trim_shared_cache(d, limit_mb, everything):
+    if not d.is_dir():
+        return
+    stamp = d / ".size"
+    stale = not stamp.exists() or time.time() - stamp.stat().st_mtime > 3600
+    if everything or (stale and measure_size(d) > limit_mb):
+        wipe(d)
+
+
+def sweep(everything=False):
+    """Bounded by design: what was used last stays, up to the size in KEEP"""
+    for folder, gb in KEEP.items():
+        d, total = HOME / folder, 0
+        if not d.is_dir():
+            continue
+        for p in sorted((p for p in d.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True):
+            with lock(f"build-{p.name}" if folder == "builds" else "apps", wait=False) as free:
+                if not free:
+                    continue
+                if not everything:
+                    f = p / ".size"
+                    value = f.read_text() if f.is_file() else ""
+                    size = int(value) if value.isdigit() else measure_size(p)
+                    if total + size <= gb << 10:
+                        total += size
+                        continue
+                    # A single large app must survive at least until the caller can install it.
+                    if folder == "apps" and not total:
+                        total += size
+                        continue
+                wipe(p)
+    if everything:
+        wipe(HOME / "dev/.cache/ccache")
+    for path in (".npm/_cacache", "Library/Caches/CocoaPods", ".cache/org.swift.swiftpm"):
+        trim_shared_cache(HOME / "dev" / path, 2048, everything)
+    metros = running("metro")
+    if not metros:
+        trim_shared_cache(HOME / "metro", 2048, everything)
+    alive = running()
+    for d in NET.iterdir() if NET.is_dir() else ():
+        if d.is_dir() and d.name not in alive and time.time() - d.stat().st_mtime > 86400:
+            shutil.rmtree(d, ignore_errors=True)
+        elif d.name.startswith("metro-") and d.stem not in metros and d.suffix == ".log" and time.time() - d.stat().st_mtime > 86400:
+            d.unlink(missing_ok=True)
+
+
+# -- Metro
+
+def prepare_metro(c):
+    """One Metro for a checkout, shared by its phones. No port of this machine is used, so agents never collide."""
+    ident = c.name
+    with lock(f"metro-{ident}"):
+        if f"metro-{ident}" not in running("metro"):
+            start_metro(c, ident)
+        sock = f"metro-{ident}.sock"
+    end = time.time() + 90
+    while not answers(NET / sock):     # an app opened before that shows a red screen and stays there
+        if time.time() > end or f"metro-{ident}" not in running("metro"):
+            raise Fail(f"Metro did not start:\n{tail(NET / f'metro-{ident}.log')[-1500:]}")
+        time.sleep(0.3)
+    return sock
+
+
+def start_metro(c, ident):
+    cmd = ["npx", "expo", "start", "--port", "8081", "--localhost"] if c.expo else ["npx", "react-native", "start", "--port", "8081", "--host", "127.0.0.1"]
+    docker("rm", "-f", f"pomekit-metro-{ident}", check=False)
+    (HOME / "metro").mkdir(exist_ok=True)
+    links = [a for m in Build(c).links() for a in ("-v", m)]
+    docker("run", "-d", "--rm", "--init", "--name", f"pomekit-metro-{ident}", "--label", "pomekit=metro", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges", "--memory", "3g", "--memory-swap", "3g", "--oom-score-adj", "950", "--cpu-shares", "512",
+           "-v", f"{c.root}:{c.root}", *links, "-v", f"{NET}:/net", "-v", f"{HOME}/metro:/tmp", "-v", f"{SRC}/image:/pomekit/image:ro",
+           "-e", "HOME=/tmp", "-e", "CI=false", "-e", "BROWSER=none", "-e", "EXPO_NO_TELEMETRY=1", "-w", c.dir, "pomekit:dev",
+           "/pomekit/image/supervise.py", "metro", ident, *cmd)
+
+
+def answers(sock):
+    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(str(sock))
+        s.sendall(b"GET /status HTTP/1.1\r\nHost: localhost:8081\r\nConnection: close\r\n\r\n")
+        return b" 200 " in s.recv(64)
+    return False
+
+
+# -- commands
+
+def cmd_run(phone, args):
+    release, force, slim = take(args, "--release"), take(args, "--force"), take(args, "--slim")
+    image = saved(args)
+    c = Checkout(args[0] if args else here())
+    build = Build(c, "release" if release else "debug")
+    with concurrent.futures.ThreadPoolExecutor() as pool:       # the phone boots while the app builds
+        up = pool.submit(phone.start, slim, image, str(c.dir))
+        app = build.app(force)
+        if c.js and not release:
+            # On a cache hit the phone may still be booting. Let Metro bind in parallel.
+            server = pool.submit(prepare_metro, c)
+            up.result()
+            phone.link(8081, server.result())
+        else:
+            up.result()
+    bundle = install(phone, app)
+    phone.x("terminate", bundle, check=False)
+    phone.x("launch", bundle)
+    show(phone, bundle, c.js and not release)
+
+
+def cmd_launch(phone, args, again=False):
+    bundle = args.pop(0) if args and not args[0].startswith("-") else phone.note("bundle")
+    if not bundle:
+        raise Fail("which app? pomekit launch BUNDLE_ID")
+    if again:
+        phone.x("terminate", bundle, check=False)
+    phone.x("launch", bundle, *args)
+    show(phone, bundle, (phone.dir / "8081").is_symlink())
+
+
+def cmd_relaunch(phone, args):
+    cmd_launch(phone, args, again=True)
+
+
+def cmd_new(_phone, args):
+    """A SwiftUI app with a test target and an asset catalog, as Xcode's own template"""
+    name = one(args, "new NAME")
+    if not re.fullmatch(r"[A-Z][A-Za-z0-9]*", name):
+        like = re.sub(r"[^A-Za-z0-9]", "", name.title() if " " in name else name[:1].upper() + name[1:]).lstrip("0123456789")
+        raise Fail(f"a name of letters and digits, the first one a capital: pomekit new {like or 'MyApp'}")
+    if Path(name).exists():
+        raise Fail(f"{name} exists already")
+    for f in (SRC / "template").rglob("*"):
+        if f.is_file():
+            to = Path(name) / str(f.relative_to(SRC / "template")).replace("__APP__", name)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            to.write_text(f.read_text().replace("__APP__", name).replace("__ID__", name.lower()))
+    print(f"{Path(name).resolve()}: a SwiftUI app and its tests. Next: cd {name} && pomekit run")
+
+
+def install(phone, app):
+    app = Path(app).resolve()
+    apps = HOME / "apps"
+    if apps not in app.parents:
+        if not (app / "Info.plist").is_file():
+            raise Fail(f"{app} is no .app folder")
+        # Two agents may install the same external build on different devices.
+        # Hold the lock through the install so one cannot remove the other's source.
+        name = f"given-{short(app)}"
+        with lock(f"install-{name}"):
+            dest = wipe_dir(apps / name)
+            shutil.copytree(app, dest / app.name, symlinks=True)
+            return install(phone, dest / app.name)
+    with lock(f"product-{app.relative_to(apps).parts[0]}", shared=True):
+        if not (app / "Info.plist").is_file():
+            raise Fail(f"{app} is no .app folder")
+        bundle = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
+        return install_cached(phone, app, bundle, apps)
+
+
+def install_cached(phone, app, bundle, apps):
+    this = f"{app} {app.stat().st_ino} {app.stat().st_mtime_ns}"        # a forced build has the same path and is another app
+    if phone.note("app") != this:
+        phone.x("install", f"/apps/{app.relative_to(apps)}")
+        phone.note("app", this)
+    phone.note("bundle", bundle)
+    return bundle
+
+
+def show(phone, bundle, metro):
+    """The app's first real screen: with Metro, its JavaScript has to arrive first"""
+    end, text = time.time() + (90 if metro else 20), ""
+    while time.time() < end:
+        text = phone.x("snapshot", check=False).stdout
+        if f"front {bundle}" in text and re.search(r"^@e\d+ ", text, re.M) and not re.search(r'"(Bundling|Downloading|Loading from) ', text):
+            break
+        if why := crashed(phone, bundle):
+            raise Fail(why)
+        if metro and (m := re.search(r"^.*(Error|error:|Unable to resolve).*$", metro_log(phone), re.M)):
+            raise Fail(f"Metro: {m[0].strip()}\n(pomekit logs metro)")
+        time.sleep(0.4)
+    else:
+        say(f"{bundle} is open but shows nothing readable yet (pomekit shot, pomekit logs)")
+    phone.x("wait", "still", "5", check=False)
+    print(phone.x("snapshot").stdout, end="")
+
+
+def crashed(phone, bundle):
+    """Why the app that was just opened is gone, or None"""
+    state = phone.x("app-state", bundle, check=False).stdout
+    if "not running" not in state:
+        return None
+    log = phone.x("logs", bundle, check=False).stdout.splitlines()
+    said = [re.sub(r"^.*?\] ", "", l) for l in log if re.search(r"^\S+ \S+ +[EF] ", l)]
+    return "\n".join([f"{bundle} quit when it was opened:", *state.splitlines()[1:4], *said[-3:], "(more: pomekit logs)"])
+
+
+def metro_log(phone):
+    link = phone.dir / "8081"
+    f = NET / (os.path.basename(os.readlink(link)).removesuffix(".sock") + ".log") if link.is_symlink() else None
+    return f.read_text(errors="replace") if f and f.exists() else ""
+
+
+def cmd_up(phone, args):
+    phone.start(take(args, "--slim"), saved(args), os.getcwd())
+    print(phone.name)
+
+
+def cmd_down(phone, args):
+    names = running() if take(args, "--all") else {phone.name}
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        list(pool.map(lambda n: Phone(n).stop(), names))
+
+
+def cmd_build(_phone, args):
+    release, force = take(args, "--release"), take(args, "--force")
+    print(Build(Checkout(args[0] if args else here()), "release" if release else "debug").app(force))
+
+
+def cmd_test(phone, args):
+    """The project's XCTest and Swift Testing tests. Options (--only-testing A/B/c) go to x86Sim"""
+    where = args.pop(0) if args and not args[0].startswith("-") else here()
+    build = Build(Checkout(where), "tests")
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        up = pool.submit(phone.start, False, "pomekit:phone", str(Path(where).resolve()))
+        run = build.app()
+        up.result()
+    there = f"/apps/{run.parent.relative_to(HOME / 'apps')}"
+    what = ["--xctestrun", f"{there}/{run.name}"] if run.suffix == ".xctestrun" else [a for b in sorted(run.parent.glob("*.xctest")) for a in ("--test-bundle", f"{there}/{b.name}")]
+    phone.note("app", "")  # a hosted test installs its own build, even on failure
+    with lock(f"product-{run.parent.name}", shared=True):
+        r = phone.x("test", "phone", *what, *args, on=False, check=False)
+    print((r.stdout + r.stderr).replace(f"{build.at}/", f"{build.c.root}/"), end="")
+    return r.returncode
+
+
+def cmd_install(phone, args):
+    print(install(phone, one(args, "install APP.app")))
+
+
+def cmd_shot(phone, args):
+    if not args or args[0].startswith("-"):
+        raise Fail("usage: pomekit shot OUT.png [--marks] [--target @e7]")
+    fetch(phone, Path(args[0]), lambda f: phone.x("screenshot", f, *args[1:]))
+
+
+def cmd_record(phone, args):
+    if len(args) != 2:
+        raise Fail("usage: pomekit record OUT.mp4 SECONDS")
+    def rec(f):
+        phone.x("record", "start", f, "--max", str(int(args[1]) + 5))
+        time.sleep(float(args[1]))
+        phone.x("record", "stop")
+    fetch(phone, Path(args[0]), rec)
+
+
+def fetch(phone, out, make):
+    """A file made in the phone, brought here through the folder both see"""
+    name = f"file-{os.getpid()}{out.suffix}"
+    try:
+        make(f"/net/{phone.name}/{name}")
+        shutil.copyfile(phone.dir / name, out)
+    finally:
+        (phone.dir / name).unlink(missing_ok=True)
+    print(out.resolve())
+
+
+def cmd_logs(phone, args):
+    what = args[0] if args else "app"
+    if what == "metro":
+        print(metro_log(phone) or "no Metro here", end="")
+    elif what == "build":
+        c = Checkout(here())
+        f = max((HOME / "builds").glob(f"{c.project}*/log"), key=os.path.getmtime, default=None)
+        print(f.read_text(errors="replace") if f else "no build of this project yet")
+    else:
+        bundle = phone.note("bundle") or "com.apple.springboard"
+        print(phone.x("logs", bundle, *args[1:], check=False).stdout, end="")
+
+
+def cmd_open(phone, args):
+    print(phone.x("openurl", one(args, "open URL")).stdout, end="")
+
+
+def cmd_see(phone, args):
+    path = option(args, "--shot")
+    if path:
+        def capture(f):
+            print(phone.x("snapshot", "--screenshot", f, *args).stdout, end="")
+        fetch(phone, Path(path), capture)
+    else:
+        print(phone.x("snapshot", *args).stdout, end="")
+
+
+def cmd_port(phone, args):
+    port = one(args, "port PORT")
+    if not port.isascii() or not port.isdigit() or len(port) > 5 or not 1 <= int(port) <= 65535:
+        raise Fail("port must be an integer from 1 to 65535")
+    port = int(port)
+    sock = NET / phone.name / f"host-{port}.sock"
+    if not phone.up():
+        raise Fail(phone.gone())
+    with lock(f"port-{phone.name}-{port}"):
+        if not listening(sock):
+            detach("_carry", sock, port)
+            wait_socket(sock)
+        phone.link(port, f"{phone.name}/{sock.name}")
+    print(f"the phone's localhost:{port} is this machine's")
+
+
+def cmd_view(phone, _args):
+    """x86Sim's own page. It listens on this machine's loopback only, and ends with the phone"""
+    phone.used()
+    if not phone.up():
+        raise Fail(phone.gone())
+    sock = phone.dir / "view.sock"
+    with lock(f"view-{phone.name}"):
+        if not listening(sock):
+            docker("exec", "-d", phone.box, "x86sim", "serve", "--listen", "127.0.0.1:7380")
+            docker("exec", "-d", phone.box, "/pomekit/image/supervise.py", "offer", f"{phone.name}/view.sock", "7380")
+            wait_socket(sock)
+        # The kernel assigns a free loopback port. Verify this helper still owns it before reuse.
+        end = time.monotonic() + 12
+        started = False
+        while True:
+            pid, _, port = phone.note("viewer").partition(" ")
+            if not pid.isdigit() or not viewer_process(pid, sock):
+                if not started:
+                    phone.note("viewer", "")
+                    detach("_view", sock, 0)
+                    started = True
+                time.sleep(.1)
+            elif port.isdigit() and serves_http(int(port)):
+                print(f"http://127.0.0.1:{port}")
+                return
+            else:
+                time.sleep(.1)
+            if time.monotonic() >= end:
+                raise Fail("viewer did not respond within 12 seconds, retry pomekit view")
+
+
+def viewer_process(pid, sock):
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        return argv[-4:-1] == [b"_view", os.fsencode(sock), b"0"]
+    except OSError:
+        return False
+
+
+def serves_http(port):
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=1) as s:
+        s.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        return s.recv(16).startswith(b"HTTP/")
+    return False
+
+
+def listening(sock):
+    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(1)
+        s.connect(str(sock))
+        return True
+    return False
+
+
+def wait_socket(sock):
+    end = time.monotonic() + 10
+    while not listening(sock):
+        if time.monotonic() > end:
+            raise Fail(f"{sock.name} did not start, retry the command or restart this phone")
+        time.sleep(.1)
+
+
+def cmd_save(phone, args):
+    if gone := option(args, "--delete"):
+        docker("rmi", f"pomekit-saved:{gone}")
+        return
+    name = slug(one(args, "save NAME"))
+    phone.x("stop", "phone", on=False)
+    docker("commit", "-m", phone.note("where"), phone.box, f"pomekit-saved:{name}")
+    phone.stop()
+    print(f"saved. The phone is off; start one like it: pomekit up --from {name}")
+
+
+def cmd_ls(_phone, args):
+    alive = sorted(running())
+    use, rows = usage(alive), []
+    for n in alive:
+        with contextlib.suppress(FileNotFoundError):
+            mem, cpu = use.get(n, ("?", "?"))
+            rows.append({"phone": n, "memory": mem, "cpu": cpu, "unused_s": int(time.time() - (NET / n / "use").stat().st_mtime),
+                         "app": Phone(n).note("bundle"), "checkout": Phone(n).note("where")})
+    booting = sum(not (NET / n / "ready").exists() for n in alive)
+    room = max(0, (available_mb() - RESERVE_MB) // PHONE_MB - booting) if stalled() <= STALLED else 0
+    images = docker("images", "pomekit-saved", "--format", "{{.Tag}}").stdout.split()
+    if take(args, "--json"):
+        print(json.dumps({"phones": rows, "room": room, "available_mb": available_mb(), "saved": images}, indent=1))
+        return
+    for r in rows:
+        print(f"{r['phone']:30} {r['memory']:>9} {r['cpu']:>7}  unused {r['unused_s'] // 60} min  {r['app'] or '-'}  {r['checkout']}")
+    print(f"{len(rows)} running, room for {room} more" + (f"; saved: {', '.join(images)}" if images else ""))
+
+
+# -- this machine
+
+def host_command(what, args):
+    if what == "inspect":
+        return subprocess.run([sys.executable, "-I", SRC / "image/macho.py", one(args, "inspect APP_OR_BINARY")]).returncode
+    if what == "config":
+        print(json.dumps({"config": str(CONFIG), **CONFIGURED}, indent=2))
+    elif what == "platforms":
+        for name, (platform, target) in PLATFORMS.items():
+            print(f"{name:20} arm64-apple-{target:24} {'installed' if sdk_for(platform).is_dir() else 'missing SDK'}")
+    elif what in ("tool", "swift", "swiftc"):
+        with lock("cache", shared=True), slot():
+            return compiler(what, args)
+    else:
+        return globals()[f"cmd_{what}"](None, args)
+
+
+# SDK names and target triples are deliberately separate from the simulator backend.
+PLATFORMS = {
+    "ios": ("iPhoneOS", "ios27.0"), "ios-simulator": ("iPhoneSimulator", "ios27.0-simulator"),
+    "macos": ("MacOSX", "macosx27.0"),
+    "tvos": ("AppleTVOS", "tvos27.0"), "tvos-simulator": ("AppleTVSimulator", "tvos27.0-simulator"),
+    "watchos": ("WatchOS", "watchos27.0"), "watchos-simulator": ("WatchSimulator", "watchos27.0-simulator"),
+    "visionos": ("XROS", "xros27.0"), "visionos-simulator": ("XRSimulator", "xros27.0-simulator"),
+}
+TOOLS = ("swift", "swiftc", "lldb", "llvm-cov", "llvm-profdata", "swift-format", "swift-demangle")
+
+
+def sdk_for(platform):
+    return HOME / f"dev/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/{platform}.platform/Developer/SDKs/{platform}.sdk"
+
+
+def compiler(what, args):
+    if what == "tool":
+        if not args or args[0] not in TOOLS:
+            raise Fail("usage: pomekit tool " + "|".join(TOOLS) + " [args]")
+        what = args.pop(0)
+    toolchain()
+    target = option(args, "--platform") if what == "swiftc" else None
+    flags = []
+    if target:
+        if target not in PLATFORMS:
+            raise Fail(f"unknown platform {target!r}: pomekit platforms")
+        platform, triple = PLATFORMS[target]
+        sdk = sdk_for(platform)
+        if not sdk.is_dir():
+            raise Fail(f"missing SDK for {target}: pomekit platforms")
+        flags = ["--sdk", str(sdk.relative_to(HOME / "dev")), f"arm64-apple-{triple}"]
+    cwd = Path.cwd().resolve()
+    root = Path(git(cwd, "rev-parse", "--show-toplevel") or cwd)
+    if root in (Path("/"), Path.home()) or root == HOME or root in HOME.parents:
+        raise Fail("run the compiler in a project folder so only that project is mounted")
+    # A stable absolute path preserves diagnostics, incremental build records and LLDB paths.
+    return dev("/pomekit/image/compiler", *flags, what, *args, cwd=cwd,
+               mounts=[f"{root}:{root}"], interactive=True).returncode
+
+
+def cmd_profile(phone, args):
+    if len(args) > 1 or args and (not args[0].isdigit() or not 1 <= int(args[0]) <= 300):
+        raise Fail("usage: pomekit profile [1..300 seconds]")
+    phone.used()
+    if not phone.up():
+        raise Fail(phone.gone())
+    print(docker("exec", phone.box, "python3", "/pomekit/bench/frames.py", "--profile", *(args or ["5"])).stdout, end="")
+
+
+def cmd_doctor(_phone, _args):
+    bad = 0
+    def check(ok, good, fix):
+        nonlocal bad
+        bad += not ok
+        print(f"{'ok ' if ok else 'FIX'}  {good if ok else fix}")
+    if not shutil.which("docker"):
+        raise Fail("install rootless Docker first: https://docs.docker.com/engine/security/rootless/")
+    info = docker("info", "--format", "{{.SecurityOptions}}", check=False)
+    check(info.returncode == 0, "Docker answers", "Docker does not answer: install it, rootless is best (https://docs.docker.com/engine/security/rootless/)")
+    check("rootless" in info.stdout, "Docker is rootless", "Docker runs as root: not tested, and files of a build would belong to root")
+    check(os.access("/dev/dri/renderD128", os.R_OK | os.W_OK), "a GPU for the phones", "no access to /dev/dri/renderD128: sudo usermod -aG render $USER, then log in again")
+    check(shutil.which("git"), "git", "git is missing")
+    n = int(Path("/proc/sys/fs/inotify/max_user_instances").read_text())
+    if n < 512:
+        print(f"NOTE fs.inotify.max_user_instances is {n}. File watches inside phones are disabled to protect other processes. "
+              "If an app needs file watches, ask the host administrator about raising the limit.")
+    check(not docker("image", "inspect", "pomekit:phone", check=False).returncode, "the iPhone", "not set up: pomekit setup")
+    check((HOME / "dev/.pomekit").exists(), f"the toolchain ({tail(HOME / 'dev/.pomekit')})", "no toolchain, so no builds: pomekit setup --xip XCODE.xip")
+    disk = next(p for p in (HOME, *HOME.parents) if p.exists())
+    print(f"     {available_mb()} MiB of memory available, {shutil.disk_usage(disk).free >> 30} GiB of disk")
+    return 1 if bad else 0
+
+
+def cmd_gc(_phone, args):
+    before = shutil.disk_usage(HOME).free
+    with lock("cache", wait=False) as free:
+        if not free:
+            raise Fail("a build, installation or test is using the cache: run pomekit gc again after it ends")
+        sweep(take(args, "--all"))
+        docker("image", "prune", "-f", "--filter", "label=pomekit", check=False)
+    print(f"freed {(shutil.disk_usage(HOME).free - before) >> 20} MB")
+
+
+def cmd_setup(_phone, args):
+    xip = option(args, "--xip")
+    return subprocess.run([sys.executable, str(SRC / "setup.py"), str(HOME), *([xip] if xip else [])]).returncode
+
+
+def detach(*a):
+    subprocess.Popen([sys.executable, __file__, *map(str, a)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def carrier(what, sock, port):
+    """The one helper on the host: a socket of a phone, joined to a port of this machine's loopback. Ends with the phone."""
+    sys.path.insert(0, str(SRC / "image"))
+    from supervise import carry, offer
+    async def main():
+        folder = Path(sock).parent
+        identity = folder.stat().st_ino
+        if what == "_carry":
+            await offer(int(port), sock)
+        else:
+            server = await asyncio.start_server(carry(lambda: asyncio.open_unix_connection(sock)), "127.0.0.1", int(port))
+            (folder / "viewer").write_text(f"{os.getpid()} {server.sockets[0].getsockname()[1]}")
+        while (folder / "alive").exists() and folder.stat().st_ino == identity:
+            await asyncio.sleep(1)
+    asyncio.run(main())
+
+
+# -- arguments
+
+def take(args, flag):
+    return flag in args and not args.remove(flag)
+
+
+def option(args, flag):
+    if flag not in args:
+        return None
+    i = args.index(flag)
+    if i + 1 >= len(args):
+        raise Fail(f"{flag} needs a value")
+    value = args[i + 1]
+    del args[i:i + 2]
+    return value
+
+
+def saved(args):
+    name = option(args, "--from")
+    return f"pomekit-saved:{name}" if name else "pomekit:phone"
+
+
+def one(args, usage):
+    if len(args) != 1:
+        raise Fail(f"usage: pomekit {usage}")
+    return args[0]
+
+
+def main():
+    args = sys.argv[1:]
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # a caller's timeout: clean up as after any other end
+    if args in (["--version"], ["version"]):
+        print("PomeKit 0.1.0")
+        return 0
+    if args and args[0] in ("_carry", "_view"):
+        return carrier(*args)
+    named = option(args, "-p") if args[:1] == ["-p"] else os.environ.get("POMEKIT_PHONE")
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    what, *args = args
+    # the phone of the app's folder, wherever in its checkout the command is given
+    paths = args.copy()
+    if args == ["--help"] and what in ("platforms", "config", "doctor", "setup", "gc", "new", "ls"):
+        print(__doc__)
+        return 0
+    if what in ("swift", "swiftc", "tool", "inspect", "platforms", "config", "doctor", "setup", "gc", "new", "ls"):
+        return host_command(what, args)
+    if what == "run":
+        saved(paths)
+        for flag in ("--force", "--slim", "--release"):
+            take(paths, flag)
+    checkout = Checkout(paths[0] if what in ("run", "test") and paths and not paths[0].startswith("-") else here())
+    phone = Phone(whose(checkout, named))
+    if what == "x" and args[:1] == ["dev"]:
+        raise Fail("the toolchain is not in the iPhone: pomekit build, run and test use it for you (pomekit new NAME starts a project)")
+    if what == "x":
+        return phone.x(*args, capture=False, check=False, stdin=None).returncode
+    command = globals().get(f"cmd_{what}")
+    if command and {"-h", "--help"} & set(args):
+        print("\n".join(l for l in __doc__.splitlines() if re.match(rf"  pomekit {what}\b", l)) or __doc__)
+        return 0
+    if command:
+        if what in ("run", "build", "test", "install"):
+            # Keep a product alive across the gap between returning its path and using it on a phone.
+            try:
+                with lock("cache", shared=True):
+                    return command(phone, args) or 0
+            finally:
+                try:
+                    with lock("cache", wait=False) as free:
+                        if free:
+                            sweep()
+                except (OSError, Fail) as e:
+                    say(f"cache cleanup failed: {e} (retry with pomekit gc)")
+        return command(phone, args) or 0
+    return phone.x(what, *args, capture=False, check=False, stdin=None).returncode      # tap, type, swipe, expect, ...
+
+
+def whose(checkout, named):
+    """-p dark is this checkout's own second iPhone, never one of another agent; a full name from `pomekit ls` is that one"""
+    if not named or named == checkout.name or named in running():
+        return named or checkout.name
+    if len(named) > 40 - len(checkout.name):
+        raise Fail(f"choose a shorter phone name (at most {40 - len(checkout.name)} characters for this checkout)")
+    return f"{named}-{checkout.name}"
+
+
+def here():
+    """The nearest folder upward that holds an app, so commands work from its subfolders too"""
+    d = Path.cwd()
+    for p in [d, *d.parents]:
+        if native(p) or any((p / f).exists() for f in ("Package.swift", "project.yml", "xtool.yml", "pubspec.yaml")) or list(p.glob("*.xcodeproj")) or list(p.glob("*.xcworkspace")):
+            return p
+        if (p / ".git").exists():
+            break
+    return d
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Fail as e:
+        say(f"pomekit: {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

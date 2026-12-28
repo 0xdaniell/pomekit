@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run inside a checkout. Never replace an unrelated executable or skill directory.
+set -euo pipefail
+source_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+bindir=${POMEKIT_BIN:-"$HOME/.local/bin"}
+skill=
+args=()
+while (($#)); do
+    case "$1" in
+        --skill-dir) skill=${2:?provide the parent directory for the ios skill}; shift 2 ;;
+        --xip) args+=(--xip "${2:?provide a path to Xcode.xip}"); shift 2 ;;
+        --help|-h) echo 'Usage: ./install [--xip Xcode.xip] [--skill-dir ~/.agents/skills]'; exit ;;
+        *) echo "unknown argument: $1 (see ./install --help)" >&2; exit 2 ;;
+    esac
+done
+check_target() {
+    if [[ -e "$2" || -L "$2" ]] && ! [[ -L "$2" && "$1" -ef "$2" ]]; then
+        echo "Already in use: $2. Keep it or move it aside before installing." >&2
+        exit 1
+    fi
+}
+check_target "$source_dir/pomekit" "$bindir/pomekit"
+if [[ -n "$skill" ]]; then check_target "$source_dir/skills/ios" "$skill/ios"; fi
+"$source_dir/pomekit" setup "${args[@]}"
+mkdir -p "$bindir"
+if [[ ! -L "$bindir/pomekit" ]]; then ln -sT "$source_dir/pomekit" "$bindir/pomekit"; fi
+if [[ -n "$skill" ]]; then
+    mkdir -p "$skill"
+    if [[ ! -L "$skill/ios" ]]; then ln -sT "$source_dir/skills/ios" "$skill/ios"; fi
+fi
+"$bindir/pomekit" --version
+echo "Installed $bindir/pomekit. Keep this checkout and include $bindir in PATH."

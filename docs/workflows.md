@@ -1,0 +1,76 @@
+# From source to a tested build
+
+Choose a path by the artifact you need. Run `pomekit doctor` to check the host and `pomekit platforms` to check SDK availability. A platform appearing in that list only confirms the SDK directory exists.
+
+## Swift and SwiftUI
+
+```sh
+pomekit swift --version
+pomekit swift build
+pomekit swift test --enable-code-coverage
+pomekit tool llvm-cov report .build/debug/ExamplePackageTests.xctest \
+  -instr-profile .build/debug/codecov/default.profdata
+pomekit tool lldb --batch -o 'settings set target.disable-aslr false' \
+  -o 'breakpoint set --name main' -o run -o continue .build/debug/Example
+```
+
+The SwiftPM commands build Linux products. Replace the example names with those of your package. Source breakpoints and coverage apply to that host build. Use `pomekit test` for supported XCTest and Swift Testing targets running inside iOS. The two environments can differ in available modules, platform checks, paths and behavior.
+
+For a SwiftUI app with a test target use `pomekit new Tally`. In an existing iOS project run `pomekit build` to get an arm64 Simulator application. `pomekit run` also boots a phone, installs and opens the app, then prints an accessibility snapshot. `pomekit logs build` gives the complete build log. Xcode projects with custom shell phases, private tools or unsupported plugins may need additional work.
+
+## Building for other targets
+
+Save this as `App.swift` in an empty directory.
+
+```swift
+import SwiftUI
+@main struct Sample: App {
+    var body: some Scene { WindowGroup { Text("Hello from Linux") } }
+}
+```
+
+```sh
+pomekit swiftc --platform macos -parse-as-library App.swift -o Sample
+pomekit inspect Sample
+pomekit tool lldb --batch -o 'target create Sample' -o 'image list'
+```
+
+The driver selects the matching arm64 target, Darwin resource directory, shims and SDK linker. With Xcode 27.3, the target minimum is 27.0. `tests/toolchain.py` links the example for every target and checks the actual Mach-O platform, CPU type, deployment target and SDK. It also exercises a Linux Swift package, coverage and LLDB.
+
+| CLI targets | What the included test covers | Runtime |
+|---|---|---|
+| `ios-simulator` | SwiftUI compile and link | iPhone 17 Pro, iOS 27.2 via the app build path |
+| `ios` | SwiftUI compile and link for a device | Physical device installation unverified |
+| `macos` | SwiftUI compile and link | Requires a separate macOS environment |
+| `tvos`, `tvos-simulator` | SwiftUI compile and link | Unverified |
+| `watchos`, `watchos-simulator` | SwiftUI compile and link | Unverified |
+| `visionos`, `visionos-simulator` | SwiftUI compile and link | Unverified |
+
+A standalone Mach-O lacks the bundle, resources, entitlements and deployment setup of a complete app. A simple view exercises only a small fraction of SwiftUI. Test your actual module imports, macros and build phases. The direct compiler accepts files inside the mounted project and writes outputs there.
+
+## Expo and React Native
+
+Work from the package containing the app. Install dependencies using the repository's package manager and lockfile. The CLI can install missing dependencies, which can change the checkout. For managed Expo, leave generated iOS files out of the working tree. Prebuild runs in an overlay. A tracked native project takes precedence.
+
+```sh
+pomekit run
+pomekit see --shot before.png
+pomekit tap "Settings"
+pomekit expect "Appearance" --timeout 10
+pomekit profile 5
+pomekit down
+```
+
+Use separate worktrees for separate edits. Named phones in one checkout share its Metro session. Debug JS changes use Fast Refresh. Native dependencies need a new build. For release-mode Simulator testing run `pomekit run --release`. See [the architecture notes](architecture.md#builds-and-reuse) for the copied-binary SDK adjustment applied to older Expo apps.
+
+## Profiling and automation
+
+- `pomekit ls --json` samples running phones and reports estimated room. `pomekit profile 10` records CPU cores consumed over ten seconds, an end-of-window memory sample, visible render and compute engine time, GPU residency, and per-device block I/O deltas. CPU and memory cover the entire phone. Kernel counters can be missing or report zero. Stacked block devices may double-count bytes. Do not sum them.
+- `pomekit see --shot frame.png` asks for the accessibility snapshot and image together. Specific assertions such as `pomekit expect id:count --label "Count 1"` distinguish a loaded app from a splash or error screen. Reread the tree when a reference expires.
+- `pomekit x --help` describes the underlying phone actions. Use [GlassBench](../bench/README.md) for full-resolution frame and input timing. Hardware performance, Instruments traces, attaching LLDB to a translated iOS app and interactive Xcode previews are outside these checks.
+
+## Signing and distribution
+
+`pomekit inspect APP_OR_BINARY` reads the platform and SDK of thin arm64 executables and reports presence of a code signature load command and, for bundles, a provisioning profile file. It does **not** verify the signature, identity, profile, entitlements or eligibility for a store. A Simulator product is unsuitable for a device or TestFlight even if the linker emitted an ad hoc signature.
+
+[xtool](https://github.com/xtool-org/xtool) and [x86Sim's device path](https://github.com/x86sim/x86sim/tree/main/tools/launcher/core/src/dev/device) have device installation workflows. They need separately authorized hardware, profiles and account access. PomeKit does not mount USB devices, manage Apple accounts or request signing material. For release delivery use a trusted signing environment and follow [Apple's upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/). Expo teams can keep their existing [EAS build workflow](https://docs.expo.dev/build/introduction/). Keep private keys and signed artifacts out of shared phone images and CI logs.

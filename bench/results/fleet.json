@@ -1,0 +1,172 @@
+{
+ "slim": false,
+ "rows": [
+  {
+   "phones": 1,
+   "idle_cpu_cores": 0.14,
+   "correct": 1,
+   "work_median_s": 5.6,
+   "work_max_s": 5.6,
+   "wrong": [],
+   "memory_median_mb": 1735,
+   "available_mb": 26950,
+   "load": 4.8,
+   "writable_median_mb": 115.4,
+   "scroll": {
+    "measured": 1,
+    "errors": [],
+    "fps": 51.2,
+    "p95_ms": 33.6,
+    "tap_p50_ms": 32,
+    "tap_p95_ms": 48,
+    "gpu_resident_mb": 235,
+    "fps_min": 51.2,
+    "taps_missed": 0,
+    "taps": 10,
+    "gpu": 0.52,
+    "cpu_cores": 1.1
+   },
+   "took_s": 50,
+   "boot_s": [
+    4.6
+   ]
+  },
+  {
+   "phones": 2,
+   "idle_cpu_cores": 0.22,
+   "correct": 2,
+   "work_median_s": 5.8,
+   "work_max_s": 5.8,
+   "wrong": [],
+   "memory_median_mb": 1928,
+   "available_mb": 26449,
+   "load": 5.6,
+   "writable_median_mb": 135.5,
+   "scroll": {
+    "measured": 2,
+    "errors": [],
+    "fps": 55.3,
+    "p95_ms": 25.5,
+    "tap_p50_ms": 50.5,
+    "tap_p95_ms": 54.5,
+    "gpu_resident_mb": 243.0,
+    "fps_min": 51.1,
+    "taps_missed": 0,
+    "taps": 20,
+    "gpu": 0.63,
+    "cpu_cores": 2.1
+   },
+   "took_s": 50,
+   "boot_s": [
+    4.8
+   ]
+  },
+  {
+   "phones": 4,
+   "idle_cpu_cores": 0.38,
+   "correct": 4,
+   "work_median_s": 5.9,
+   "work_max_s": 6.4,
+   "wrong": [],
+   "memory_median_mb": 1975,
+   "available_mb": 21533,
+   "load": 6.1,
+   "writable_median_mb": 134.3,
+   "scroll": {
+    "measured": 4,
+    "errors": [],
+    "fps": 52.7,
+    "p95_ms": 29.1,
+    "tap_p50_ms": 52.0,
+    "tap_p95_ms": 68.0,
+    "gpu_resident_mb": 243.0,
+    "fps_min": 52.2,
+    "taps_missed": 0,
+    "taps": 40,
+    "gpu": 1.01,
+    "cpu_cores": 4.5
+   },
+   "took_s": 54,
+   "boot_s": [
+    4.9,
+    4.9
+   ]
+  },
+  {
+   "phones": 8,
+   "idle_cpu_cores": 0.68,
+   "correct": 8,
+   "work_median_s": 7.6,
+   "work_max_s": 8.4,
+   "wrong": [],
+   "memory_median_mb": 1896,
+   "available_mb": 15214,
+   "load": 9.9,
+   "writable_median_mb": 134.8,
+   "scroll": {
+    "measured": 8,
+    "errors": [],
+    "fps": 31.1,
+    "p95_ms": 43.9,
+    "tap_p50_ms": 106.5,
+    "tap_p95_ms": 120.5,
+    "gpu_resident_mb": 225.0,
+    "fps_min": 27.3,
+    "taps_missed": 0,
+    "taps": 80,
+    "gpu": 1.18,
+    "cpu_cores": 8.9,
+    "soak": [
+     {
+      "fps": 27.2,
+      "memory_mb": 2072
+     },
+     {
+      "fps": 27.2,
+      "memory_mb": 2068
+     },
+     {
+      "fps": 27.8,
+      "memory_mb": 2072
+     },
+     {
+      "fps": 27.6,
+      "memory_mb": 2064
+     },
+     {
+      "fps": 27.2,
+      "memory_mb": 2068
+     },
+     {
+      "fps": 27.5,
+      "memory_mb": 2067
+     },
+     {
+      "fps": 27.6,
+      "memory_mb": 2070
+     },
+     {
+      "fps": 26.9,
+      "memory_mb": 2068
+     },
+     {
+      "fps": 27.3,
+      "memory_mb": 2066
+     },
+     {
+      "fps": 33.5,
+      "memory_mb": 2086
+     }
+    ]
+   },
+   "took_s": 179,
+   "boot_s": [
+    4.6,
+    4.6,
+    5.0,
+    4.7
+   ]
+  }
+ ],
+ "limit": null
+}
