@@ -50,7 +50,7 @@ Use `pomekit -p NAME COMMAND` (or `POMEKIT_PHONE=NAME`) for another iPhone in th
 
 End yours with `pomekit down` and `pomekit -p NAME down`. A phone idle for 30 minutes ends by itself. Host memory pressure can end one sooner. Use `pomekit save --delete NAME` when you no longer need a saved image. Saved images may include credentials. Never end another agent’s phone or prune shared caches to make room.
 
-For apps that depend on additional services, try `pomekit -p services run --full`. It requests the full upstream job list and widgets. Check the actual behavior in the app. The presence of a process alone cannot verify a Live Activity or widget. Use `pomekit -p services down` afterward.
+For apps that depend on additional services, try `pomekit -p services run --full`. It requests the full upstream job list and widgets. Allow 5 GiB per starting full phone, with a 6 GiB hard limit. Check the actual behavior in the app. The presence of a process alone cannot verify a Live Activity or widget. Use `pomekit -p services down` afterward.
 
 ## Tests and releases
 

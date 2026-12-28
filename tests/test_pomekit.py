@@ -262,8 +262,14 @@ class Setup(Temp):
             mocked["dev"].assert_called_once()
             mocked["dev"].reset_mock()
             mocked["dev"].side_effect = None
+            # The upstream installer sometimes copies identical bytes to a new inode.
+            built.unlink()
+            built.write_bytes(actool.read_bytes())
+            actool.with_name("actool.stamp").write_text("version")
             setup.toolchain(xip)
             mocked["dev"].assert_not_called()
+            self.assertTrue(actool.samefile(built))
+            self.assertEqual((built.parent.parent / "stamp").read_text(), "version")
             xip.write_bytes(b"new")
             mocked["dev"].return_value = subprocess.CompletedProcess([], 1)
             with self.assertRaises(setup.m.Fail):

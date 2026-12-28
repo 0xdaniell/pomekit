@@ -168,6 +168,18 @@ def install_swiftbuild():
                      '(( $# > 1 )) || { echo "expected bwrap -- COMMAND" >&2; exit 2; }\nshift; exec "$@"\n')
 
 
+def cache_actool(actool, built):
+    """Keep one executable and the stamp from the same SDK. x86Sim checks both before a rebuild."""
+    built.parent.mkdir(parents=True, exist_ok=True)
+    if not built.exists() or not built.samefile(actool):
+        built.unlink(missing_ok=True)
+        os.link(actool, built)
+    source, dest = actool.with_name("actool.stamp"), built.parent.parent / "stamp"
+    if source.is_file():
+        if not dest.is_file() or dest.read_bytes() != source.read_bytes():
+            shutil.copyfile(source, dest)
+
+
 def toolchain(xip):
     stamp = HOME / "dev/.pomekit"
     sdk = HOME / "dev/.swiftpm/swift-sdks/darwin.artifactbundle"
@@ -184,9 +196,11 @@ def toolchain(xip):
         with open(xip, "rb") as f:
             identity = f"{xip.stem} {hashlib.file_digest(f, 'sha256').hexdigest()[:12]} x86sim {V}"
     if (current == identity and current.endswith(f"x86sim {V}") and m.XCTEST.is_dir()
-            and actool.is_file() and built.is_file() and built.samefile(actool)):
+            and actool.is_file() and built.is_file()
+            and (built.samefile(actool) or filecmp.cmp(actool, built, shallow=False))):
         if not os.access(m.swiftbuild(HOME), os.X_OK):
             install_swiftbuild()
+        cache_actool(actool, built)
         return step("toolchain already installed")
     if xip:
         stamp.unlink(missing_ok=True)  # an interruption must not mark the partial installation as usable
@@ -235,10 +249,7 @@ def toolchain(xip):
     # What only the installation itself needed. Of its sources' folders, one program is used from where it was built.
     for d in (".cache/pip", ".cache/omarchy-apple-dev", ".npm/_cacache"):
         shutil.rmtree(HOME / "dev" / d, ignore_errors=True)
-    built.parent.mkdir(parents=True)
-    if not built.exists() or not built.samefile(actool):
-        built.unlink(missing_ok=True)
-        os.link(actool, built)
+    cache_actool(actool, built)
     stamp.write_text(identity + "\n")
 
 

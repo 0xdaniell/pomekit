@@ -105,7 +105,8 @@ NET = HOME / "net" / "shared"
 XCTEST = HOME / "xctest"        # Apple's test frameworks from the xip, their arm64 half
 PHONE_MB, RESERVE_MB = 2000, 6144       # a phone with an app; what stays free for everything else
 STALLED = 5                             # % of the last 10 s the host waited for memory: no new phone above it
-PHONE_CAP, BUILD_CAP = 4, 16            # GiB, hard limits of one container
+FULL_MB = 5120                          # the extra system services have a much larger working set
+PHONE_CAP, FULL_CAP, BUILD_CAP = 4, 6, 16    # GiB, hard limits of one container
 BUILDS = CONFIGURED["builds"]
 IDLE = CONFIGURED["idle"]
 KEEP = {"apps": 6, "builds": 24}        # GB of finished apps and of what their builds left for the next one
@@ -307,6 +308,12 @@ def prepare_net():
     NET.chmod(0o755)
 
 
+def boot_reservation(alive):
+    """Allow for phones whose working sets aren't reflected in MemAvailable yet."""
+    return sum(FULL_MB if Phone(n).note("services") == "full" else PHONE_MB
+               for n in alive if not (NET / n / "ready").exists())
+
+
 class Phone:
     def __init__(self, name):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", name):
@@ -387,9 +394,9 @@ class Phone:
     def create(self, services, image, where, alive):
         if docker("image", "inspect", image, check=False).returncode:
             raise Fail(f"there is no saved phone {image.removeprefix('pomekit-saved:')!r} (pomekit ls)" if "saved" in image else "pomekit is not set up: pomekit setup")
-        # those still booting have not taken their memory yet
-        booting = [n for n in alive if not (NET / n / "ready").exists()]
-        free, need = available_mb() - PHONE_MB * len(booting), PHONE_MB + RESERVE_MB
+        cap = FULL_CAP if services == "full" else PHONE_CAP
+        free = available_mb() - boot_reservation(alive)
+        need = (FULL_MB if services == "full" else PHONE_MB) + RESERVE_MB
         if free < need or stalled() > STALLED:
             raise Fail(f"no room for another iPhone: {free} MB of memory available, {need} needed"
                        f"{', and the machine is short of memory right now' if stalled() > STALLED else ''}. "
@@ -409,7 +416,7 @@ class Phone:
         docker("run", "-d", "--rm", "--name", self.box, "--label", "pomekit=phone", "--init", "--hostname", "phone",
                "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--security-opt", f"seccomp={seccomp()}", "--network", CONFIGURED["network"],
-               "--memory", f"{PHONE_CAP}g", "--memory-swap", f"{PHONE_CAP}g", "--oom-score-adj", "1000", "--cpus", "8",
+               "--memory", f"{cap}g", "--memory-swap", f"{cap}g", "--oom-score-adj", "1000", "--cpus", "8",
                "--cpu-shares", "512", "--pids-limit", "3000", "--shm-size", "256m", "--device", "/dev/dri/renderD128",
                # the ring of finished frames, in memory: on a disk its write-back stops the screen for seconds
                "--tmpfs", f"{tmp}:size=256m,mode=700,{run}", "--tmpfs", f"/work/tmp:size=512m,{run}",
@@ -909,10 +916,15 @@ def show(phone, bundle, metro):
         if metro and (m := re.search(r"^.*(Error|error:|Unable to resolve).*$", metro_log(phone), re.M)):
             raise Fail(f"Metro: {m[0].strip()}\n(pomekit logs metro)")
         time.sleep(0.4)
-    else:
-        say(f"{bundle} is open but shows nothing readable yet (pomekit shot, pomekit logs)")
     phone.x("wait", "still", "5", check=False)
-    print(phone.x("snapshot").stdout, end="")
+    screen = phone.x("snapshot").stdout
+    # The process can appear live even after the phone returns to SpringBoard.
+    front = re.search(r"^device .*?\bfront (\S+)", screen, re.M)
+    if front and front[1] != bundle:
+        raise Fail(f"{bundle} did not stay in front. Found {front[1]} (pomekit logs, pomekit profile)")
+    if not re.search(r"^@e\d+ ", screen, re.M):
+        say(f"{bundle} shows nothing readable yet (pomekit shot, pomekit logs)")
+    print(screen, end="")
 
 
 def crashed(phone, bundle):
@@ -1135,8 +1147,8 @@ def cmd_ls(_phone, args):
             mem, cpu = use.get(n, ("?", "?"))
             rows.append({"phone": n, "memory": mem, "cpu": cpu, "unused_s": int(time.time() - (NET / n / "use").stat().st_mtime),
                          "app": Phone(n).note("bundle"), "checkout": Phone(n).note("where")})
-    booting = sum(not (NET / n / "ready").exists() for n in alive)
-    room = max(0, (available_mb() - RESERVE_MB) // PHONE_MB - booting) if stalled() <= STALLED else 0
+    free = available_mb() - RESERVE_MB - boot_reservation(alive)
+    room = max(0, free // PHONE_MB) if stalled() <= STALLED else 0
     images = docker("images", "pomekit-saved", "--format", "{{.Tag}}").stdout.split()
     if take(args, "--json"):
         print(json.dumps({"phones": rows, "room": room, "available_mb": available_mb(), "saved": images}, indent=1))

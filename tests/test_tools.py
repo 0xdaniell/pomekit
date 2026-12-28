@@ -212,3 +212,21 @@ class Tools(Temp):
             with self.assertRaises(m.Fail):
                 phone.start()
             stop.assert_not_called()
+
+    def test_full_service_phones_reserve_more_memory_until_ready(self):
+        with mock.patch.object(m, "NET", self.d):
+            for name, services in (("one", "full"), ("two", "slim"), ("three", "std")):
+                (self.d / name).mkdir()
+                m.Phone(name).note("services", services)
+            names = ["one", "two", "three"]
+            self.assertEqual(m.boot_reservation(names), 5120 + 2000 * 2)
+            (self.d / "one/ready").touch()
+            self.assertEqual(m.boot_reservation(names), 4000)
+            self.assertEqual(m.boot_reservation([]), 0)
+
+    def test_return_to_home_screen_is_a_failed_launch(self):
+        phone = mock.Mock()
+        phone.x.return_value.stdout = "device phone · front com.apple.springboard\nhome screen:\n"
+        with mock.patch.object(m.time, "time", side_effect=[0, 60]):
+            with self.assertRaisesRegex(m.Fail, "com.apple.springboard"):
+                m.show(phone, "example.app", False)
