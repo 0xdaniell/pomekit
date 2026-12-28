@@ -84,6 +84,12 @@ class Capture(threading.Thread):
         return self.frames
 
 
+def counter(luma):
+    """Decode the same black/white references and 16 bits in a live frame or an MP4."""
+    white, black = luma[:2]
+    return sum(1 << b for b in range(16) if luma[b + 2] > (white + black) // 2) if white - black > 100 else -1
+
+
 def decode(raw):
     at = 0
     while at < len(raw):
@@ -93,9 +99,7 @@ def decode(raw):
         if (w, h) != (18, 3) or len(px) != w * h * 3:
             raise ValueError(f"unexpected crop {w}x{h}: is this a 3x iPhone 17 Pro?")
         luma = [(r * 299 + g * 587 + b * 114) // 1000 for r, g, b in zip(px[::3], px[1::3], px[2::3])]
-        white, black = luma[:2]
-        counter = sum(1 << b for b in range(16) if luma[b + 2] > (white + black) // 2) if white - black > 100 else -1
-        yield t, counter, luma[2 * w] > 127
+        yield t, counter(luma), luma[2 * w] > 127
 
 
 def new_frames(frames):

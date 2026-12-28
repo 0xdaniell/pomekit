@@ -67,6 +67,12 @@ Run `pomekit prepare` in the app directory. It accepts the same flags as `run` a
 
 With `T3CODE_THREAD_ID` set, both preparation commands default to a separate phone per thread and checkout. Explicit `-p NAME` or `POMEKIT_PHONE` takes precedence. Other clients sharing a checkout should choose distinct names. MCP discovery starts no phones. See [how calls are routed](docs/architecture.md#routing-mcp-calls) and [the two-phone test](tests/mcp_e2e.py).
 
+### Screen recording over MCP
+
+Call `sim_record_video` with the same `phone` as your other actions. For a five-second clip pass `secs=5`. To record an interaction, use `action=start` with an optional `max_secs` (default 300), perform the actions, then use `action=stop`. Check progress with `action=status`. Send these as separate calls outside `batch`.
+
+The result gives an absolute host path. Copy the finished MP4 within 24 hours if you want to keep it. The default is native-resolution H.264 with the screen's actual timestamps. A static screen produces few frames. See [checking motion](bench/README.md#recorded-motion) to measure fresh updates during scrolling.
+
 ## Configuration
 
 `pomekit config` prints effective values. Set an absolute data path before installing if the default `~/.local/share/pomekit` is unsuitable. Environment variables override the optional `~/.config/pomekit/config.toml` file. `POMEKIT_CONFIG` selects a different file.

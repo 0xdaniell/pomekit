@@ -66,6 +66,8 @@ class Integration(unittest.TestCase):
         self.send("notifications/initialized", notify=True)
         tools = self.responses(self.send("tools/list"))[0]["tools"]
         self.assertTrue(all("phone" in t["inputSchema"]["required"] for t in tools))
+        video = next(t for t in tools if t["name"] == "sim_record_video")
+        self.assertNotIn("path", video["inputSchema"]["properties"])
         print(f"Discovered {len(tools)} tools in {time.monotonic() - start:.3f}s", flush=True)
         self.assertFalse(any(r["checkout"] == str(self.checkout) for r in json.loads(self.cli("a", "ls", "--json"))["phones"]))
 
@@ -86,9 +88,34 @@ class Integration(unittest.TestCase):
             return self.call(device, "expect", target="id:count", label=f"Count {n}", timeout=8)
 
         self.check_calls(count(a, 0), count(b, 0))
+        def recording(device, **args):
+            result = self.responses(self.call(device, "sim_record_video", **args))[0]
+            self.assertFalse(result.get("isError"), result)
+            self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+            self.assertEqual(result["structuredContent"]["phone"], device)
+            return result["structuredContent"]
+
+        start = recording(a, action="start", max_secs=30)
+        self.assertTrue(start["recording"])
+        self.assertFalse(recording(b, action="status")["recording"])
         self.check_calls(self.call(a, "batch", steps=[{"tool": "tap", "target": "id:add"},
                          {"tool": "wait_for", "target": "id:count", "label": "Count 1", "timeout": 6}]))
         self.check_calls(count(a, 1), count(b, 0))
+        timed = recording(b, secs=1)
+        self.assertEqual(recording(a, action="status")["path"], start["path"])
+        stopped = recording(a, action="stop")
+        self.assertEqual(stopped["path"], start["path"])
+        self.assertNotEqual(stopped["path"], timed["path"])
+        for clip in (timed, stopped):
+            path = Path(clip["path"])
+            self.addCleanup(path.unlink, missing_ok=True)
+            self.assertTrue(path.is_absolute())
+            self.assertFalse(clip["recording"])
+            self.assertGreater(clip["frames"], 0)
+            self.assertEqual(path.stat().st_size, clip["bytes"])
+            with path.open("rb") as f:
+                self.assertEqual(f.read(8)[4:], b"ftyp")
+        print("Concurrent timed and start/stop recordings returned distinct host MP4s", flush=True)
         result = self.responses(self.call(a, "screenshot", format="png", scale=1))[0]
         frame = next(c for c in result["content"] if c["type"] == "image")
         png = base64.b64decode(frame["data"], validate=True)
@@ -100,6 +127,7 @@ class Integration(unittest.TestCase):
         self.check_calls(count(a, 1), count(b, 0))
         print("Independent counters after a batch on the first phone", flush=True)
         self.cli("b", "-p", second["name"], "down")
+        self.assertTrue(Path(timed["path"]).is_file())
         replacement = json.loads(self.cli("b", "up", "--mcp"))
         self.assertEqual(replacement["name"], second["name"])
         self.assertNotEqual(replacement["phone"], b)

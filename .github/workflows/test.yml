@@ -21,6 +21,6 @@ jobs:
       - name: Check installer and container scripts
         run: |
           sh -n image/x86sim
-          for script in install image/build.sh image/compiler image/expo-plugin image/rsync; do
+          for script in install image/build.sh image/compiler image/expo-plugin image/rsync image/record/ffmpeg; do
             bash -n "$script"
           done

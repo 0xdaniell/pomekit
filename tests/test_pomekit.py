@@ -381,6 +381,18 @@ class Benchmark(Temp):
     fleet = load("fleet", ROOT / "bench/fleet.py")
     frames = load("frames", ROOT / "bench/frames.py")
 
+    def test_recorded_motion_uses_the_on_screen_counter_and_presentation_times(self):
+        with mock.patch.dict(sys.modules, frames=self.frames):
+            video = load("video", ROOT / "bench/video.py")
+        self.assertEqual(video.counter([255, 0, 255, 0, 255] + [0] * 13), 5)
+        self.assertEqual(video.counter([127] * 18), -1)
+        stamps = [0, 1/60, 2/60, 3/60]
+        got = video.motion(stamps, [65535, 0, 0, 2])
+        self.assertEqual((got["fresh_fps"], got["skipped"], got["repeated"]), (40, 1, 1))
+        for ids in ([1], [1, 2, 1, 2], [1, -1, 2, 3]):
+            with self.assertRaises(ValueError):
+                video.motion(stamps, ids)
+
     def test_unreadable_frame_is_not_a_tap_and_empty_capture_fails(self):
         seq = [(0, 1, False), (10, -1, True), (20, 2, False)]
         self.assertEqual(self.frames.tap_latencies([5], seq), [None])

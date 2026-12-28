@@ -11,6 +11,12 @@ Run `python3 bench/capture.py` after setup. It warms both paths on one stationar
 
 These are exploratory shared-host runs while installing build tools. The raw data includes load averages. Memory pressure prevented the first attempt at the repeat from starting a phone. The repeat above ran after recovery. Admission now waits briefly for a transient stall to pass before checking resources again.
 
+## Recorded motion
+
+1. Run `pomekit prepare --release` from `bench/GlassBench` on a fresh phone. In the x86Sim MCP server, call `app_launch` with the returned `phone` and `bundle_id`. Leave the black and white strip visible. Wait five seconds for motion to settle.
+2. Call `sim_record_video` with that phone and `secs=10`. For an interaction run, use `action=start`, perform the actions and call `action=stop`. Keep the returned MP4. Record host load and any `lost_frames`. End the test phone with `pomekit -p NAME down`.
+3. From the repository root, run `python3 bench/video.py /path/to/clip.mp4` with FFmpeg and ffprobe available. The checker requires 1206 × 2622. It decodes every frame with timing passthrough, reads GlassBench's 16-bit counter and divides the number of changes by the elapsed presentation time between the first and last frame. It reports repeats, skipped counter values and gaps. Only use this on continuously moving GlassBench clips. Static content should have a low frame rate.
+
 ## Concurrent phones on x86Sim 0.22.2
 
 Run `python3 bench/fleet.py 1 2 4 --soak 60 --out /tmp/fleet.json` after setup. [Raw results](results/pomekit-fleet.json) from a shared 20-core Intel Core Ultra 7 265 with integrated graphics, rootless Docker, iOS 27.2 and the default service profile. Exploratory run at 1206 × 2622 pixels. The one-minute load average ranged from 5.3 to 8.6. This run did not isolate the effect of a backend upgrade.

@@ -16,6 +16,10 @@ Follow the host's device instructions. T3 normally uses the Device panel for int
 3. For a live view on request, run `pomekit -p NAME view` with the returned `name`. The URL is local to the Linux host. Keep it private. For logs use `pomekit -p NAME logs`. Repeat preparation after a native edit. If the device ended, use the new ID, even if the name stayed the same.
 4. Finish with `pomekit -p NAME down` for your own device. Disconnecting MCP leaves the phone available until you stop it or the idle or pressure limit applies.
 
+### Record through MCP
+
+Call `sim_record_video` with `phone` and `secs=5` for a timed clip. For interaction, call it with `action=start` and optional `max_secs` (up to 300), drive that same phone, then call it with `action=stop`. Use `action=status` to check progress. Keep recording calls outside `batch`. The server chooses the path. Use the returned absolute host path after completion. Copy clips you want to keep within 24 hours. The MP4 preserves native pixels and display timestamps. To judge smoothness check for distinct frames during real motion.
+
 ## Direct CLI workflow
 
 - `pomekit run` builds, boots, connects Metro for debug JS apps, installs and opens the app. Check an app-specific element before declaring success. Use `pomekit run --force` if a cached product is suspect.

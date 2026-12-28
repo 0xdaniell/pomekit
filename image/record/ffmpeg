@@ -1,0 +1,10 @@
+#!/bin/bash
+# Only x86Sim's MCP screen recorder. Automatic x264 threading on a many-core
+# host can exhaust the phone's eight-CPU quota while starting the encoder.
+# The input is known. Skip rate probing to avoid a burst at
+# startup. Preserve the original time base and timestamps, even on a static UI.
+if [[ " $* " == *" -f matroska -i - "* && " $* " == *" -c:v libx264 "* ]]; then
+    exec /usr/bin/ffmpeg -filter_threads 1 -threads 2 -analyzeduration 1 -probesize 32 -fpsprobesize 0 \
+        "${@:1:$#-1}" -threads:v 6 -crf 18 "${!#}"
+fi
+exec /usr/bin/ffmpeg "$@"

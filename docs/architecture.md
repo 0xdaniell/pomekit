@@ -24,6 +24,12 @@ Keep changes that apply to a single normal x86Sim installation upstream. [Metro 
 
 A reused name cannot redirect a pending action to a new phone. Handles help cooperating clients avoid mistakes. Everyone with access to the same Docker daemon can inspect container IDs and control these phones. Keep the server private. A client disconnect closes its pipes. The phone can still serve the CLI or reconnect until its usual teardown.
 
+### Recording files
+
+x86Sim owns `sim_record_video`, its per-phone recorder and its timer. PomeKit supplies a random filename in a separate per-boot directory under `net/shared`. The client cannot set a path or record inside a batch. Responses translate the generated name into the same absolute host path in both the text and structured results. Recording state stays with the phone across MCP reconnects. The directory survives phone teardown and is eligible for the usual cleanup after 24 hours without new files. Copy recordings you need to retain. Other phones using this shared cache can read them.
+
+For the MCP process only, [the FFmpeg wrapper](../image/record/ffmpeg) limits startup probing and software H.264 threads within the phone's CPU quota, and sets CRF 18. It preserves the upstream timestamps, pixel dimensions and variable cadence. The capture is compressed. A recorder reporting zero lost frames can still show an app or compositor stall. [The motion check](../bench/README.md#recorded-motion) measures what made it to the file.
+
 ## Two independent execution paths
 
 The CLI resolves configuration and the project root. Host commands such as `platforms` need neither a simulator nor a build. Direct Swift commands use the Linux compiler in [the development image](../image/Dockerfile). [The compiler driver](../image/compiler) selects an Apple SDK, Darwin resources, Swift shims and an SDK-aware Mach-O linker when given a target. It mounts the current project at its original path, so source diagnostics and debugger locations stay valid. These commands write artifacts in the project as the underlying tools normally do.
