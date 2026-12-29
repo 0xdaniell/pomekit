@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/hero-still.png">
-    <img src="docs/images/hero.svg" alt="A penguin jumps on a branch. An apple, a pear and a quince drop from it, split open, and each has its own iPhone inside." width="550">
+    <img src="docs/images/hero.svg" alt="A penguin jumps on a branch. An apple, a pear and a quince drop from it, split open, and each has its own iPhone inside." width="420">
   </picture>
 </p>
 
