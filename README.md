@@ -1,100 +1,141 @@
-# PomeKit
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/hero-still.png">
+    <img src="docs/images/hero.svg" alt="A penguin jumps on a branch. An apple, a pear and a quince drop from it, split open, and each has its own iPhone inside." width="550">
+  </picture>
+</p>
 
-[![Tests](https://github.com/0xdaniell/pomekit/actions/workflows/test.yml/badge.svg)](https://github.com/0xdaniell/pomekit/actions/workflows/test.yml)
+<h1 align="center">PomeKit</h1>
 
-PomeKit gives each Linux worktree its own disposable iPhone and Metro server. It installs [x86Sim](https://github.com/x86sim/x86sim), shares native builds where safe, and limits the memory and disk used by concurrent sessions. x86Sim provides the simulator, project generator, app builder, debugger and UI actions. Agents can use x86Sim’s own CLI or MCP directly when they don’t need isolated workspaces.
+<p align="center">Build and run iPhone apps on Linux, with a separate, disposable iPhone simulator for every Git worktree. Made for people and coding agents working side by side.</p>
 
-<img align="right" width="160" alt="The Tally test fixture after tapping Add" src="docs/images/tally.png">
+<p align="center">
+  <a href="https://github.com/0xdaniell/pomekit/actions/workflows/test.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/0xdaniell/pomekit/test.yml?branch=main&label=tests"></a>
+  <a href="#install"><img alt="Runs on x86-64 Linux" src="https://img.shields.io/badge/runs%20on-Linux%20x86--64-2a7fb8"></a>
+  <a href="#what-it-cant-do"><img alt="Simulates an iPhone 17 Pro with iOS 27.2" src="https://img.shields.io/badge/iPhone%2017%20Pro-iOS%2027.2-2a7fb8"></a>
+  <a href="LICENSE"><img alt="PolyForm Noncommercial license" src="https://img.shields.io/badge/license-noncommercial-2a7fb8"></a>
+</p>
+
+<p align="center">
+  <a href="#install"><b>Install</b></a> · <a href="docs/commands.md">Commands</a> · <a href="docs/mcp.md">MCP for agents</a> · <a href="docs/architecture.md">How it works</a> · <a href="bench/README.md">Benchmarks</a>
+</p>
+
+When two agents share one simulator, they install over each other's app and tap on each other's screen. With PomeKit, `pomekit run` in any worktree builds the app there and opens it on a phone that belongs to that worktree alone. `pomekit down` throws the phone away.
+
+- **Swift, SwiftUI, Expo and React Native.** JavaScript edits reach the phone through Fast Refresh.
+- **Native builds are shared.** Expo worktrees with the same native code reuse one debug build.
+- **Every screen comes back as text and as a picture**, so an agent can tap a button by its ID and check what happened.
+- **Phones clean up after themselves.** They exit after 30 minutes without a command, or sooner when the computer runs short of memory.
+
+## One app, two phones
+
+Tally, a small counter, comes with the repository. Once PomeKit is installed, copy it out of the PomeKit folder and run it on two phones:
 
 ```sh
-pomekit new Hello && cd Hello
-pomekit run
-pomekit see --shot result.png
-pomekit -p second run
-pomekit ls --json
+cp -r tests/Tally /tmp/Tally && cd /tmp/Tally
+pomekit run                    # Count 0
+pomekit tap id:add             # Count 1
+pomekit -p second run          # Count 0
+pomekit see --shot tally.png
 pomekit -p second down
 pomekit down
 ```
 
-Version 0.2 delegates `new` to `x86sim dev new`. This creates a SwiftUI package with xtool. The hosted XCTest example in the picture lives in [tests/Tally](tests/Tally). Run `python3 tests/e2e.py` from this repository to try it on two phones. For binary metadata, [use LLVM](docs/workflows.md#signing-and-distribution) in place of the former `inspect` JSON command.
+<img align="right" width="132" alt="The Tally example on the simulated iPhone, showing Count 1 above a blue Add button" src="docs/images/tally.png">
 
-In an **Expo or React Native** checkout run `pomekit run` from the app package. Metro supplies edits over a private socket. An Expo debug build can serve multiple worktrees when the native fingerprint matches. Use `pomekit run --release` to embed JavaScript in a Simulator build.
+- `run` builds the app while the phone starts, opens it and prints what is on the screen.
+- `tap` finds the button by its ID and prints the screen again, so you can see the count change.
+- `-p second` names another phone for the same folder. It has its own storage, processes and network, so its count starts at zero. A different worktree gets its own phone without a name.
+- `see --shot` prints the screen as text and saves it as a full-resolution picture. The one here is Tally after a tap, inside a drawn frame.
 
-For **Swift** packages use `pomekit swift test --enable-code-coverage`. For an Apple target try `pomekit swiftc --platform macos -emit-object View.swift -o View.o`. These commands do not boot a phone. See [platforms and tools](docs/workflows.md) for the distinction between compiling, linking, running and distributing.
+<br clear="right">
 
 ## Install
 
-Use Python 3.12+, Git, curl and rootless Docker with overlay volumes and memory limits. The phone needs a Vulkan GPU accessible at `/dev/dri/renderD128`. An Intel integrated GPU has been tested. Plan for at least 16 GiB RAM and generous SSD space. Allow for temporary archives and extracted SDKs to coexist during setup. See [storage measurements](bench/README.md#storage).
+> [!WARNING]
+> You download Xcode and iOS from Apple yourself, under Apple's terms. Those terms restrict where the software may be used, among them to Apple-branded computers, so using it on other hardware can breach them. Read the [disclaimer](DISCLAIMER.md) first.
 
-Download [Xcode 27.3 from Apple](https://developer.apple.com/download/all/) yourself. Check the [applicable agreements](DISCLAIMER.md) first. No Apple software or credentials are included.
+You need:
+
+- an x86-64 Linux computer with at least 16 GB of memory
+- a GPU with Vulkan at `/dev/dri/renderD128`. Only Intel integrated graphics have been tested.
+- [rootless Docker](https://docs.docker.com/engine/security/rootless/) with overlay volumes and memory limits, Python 3.12 or later, Git and curl
+- [Xcode 27.3](https://developer.apple.com/download/all/) as the `.xip` file Apple provides
+- plenty of space on an SSD. The data folder [measured about 45 GB](bench/README.md#storage) after use, and setup needs more while it unpacks.
 
 ```sh
 git clone https://github.com/0xdaniell/pomekit
 cd pomekit
 ./pomekit doctor
-./install --xip ~/Downloads/Xcode_27.3.xip --skill-dir ~/.agents/skills
-python3 tests/e2e.py
-python3 tests/toolchain.py
+./install --xip ~/Downloads/Xcode_27.3.xip
 ```
 
-Before setup, `doctor` reports a missing phone image and toolchain. Omit `--xip` for prebuilt arm64 Simulator apps only. Omit `--skill-dir` to skip the [agent skill](skills/ios/SKILL.md). The installer links the CLI into `~/.local/bin` and refuses to replace unrelated files. Keep the checkout. To update, run `git pull --ff-only` and repeat the installation command. An interrupted runtime download resumes when you retry.
+Before the first installation, `doctor` marks the iPhone and the toolchain as missing. Anything else it marks `FIX` needs your attention. Setup then downloads iOS 27.2 from Apple (8.3 GB) and prepares it, which takes 15 to 40 minutes. Translating it for your processor, the first boot and the Swift toolchain take about half an hour more. An interrupted iOS download resumes when you run the command again.
 
-## Everyday commands
+The installer links `pomekit` into `~/.local/bin`, so keep the folder you cloned. To update, run `git pull --ff-only` there and repeat the `./install` command.
 
-| Goal | Command |
+<details>
+<summary>Install options and a full check</summary>
+
+- Leave out `--xip` if you only want to run arm64 Simulator apps that are already built.
+- Add `--skill-dir ~/.agents/skills` to give your coding agents the [iOS skill](skills/ios/SKILL.md).
+- To keep the data on another disk, [set the folder](docs/commands.md#settings) before installing.
+- `python3 tests/e2e.py` runs Tally on two phones, breaks it, fixes it and tests it. `python3 tests/toolchain.py` checks the compiler for each Apple platform.
+
+</details>
+
+## Use it on your app
+
+| Your project | Start with |
 |---|---|
-| Open another project | `pomekit run path/to/app` |
-| Try the full service profile | `pomekit -p services run --full` |
-| Rebuild the native app | `pomekit run --force` |
-| Watch or control a phone locally | `pomekit view` |
-| Reach a development server from the phone | `pomekit port 3000` |
-| Record a five-second interaction | `pomekit record flow.mp4 5` |
-| Inspect live threads and resume the app | `pomekit debug --batch -o 'thread list' -o 'process detach'` |
-| Read Mach-O load commands | `pomekit tool llvm-objdump --macho --private-headers Sample` |
-| List x86Sim actions on this phone | `pomekit x --help` |
-| Sample phone resources | `pomekit profile 10` |
-| Inspect failures | `pomekit logs`, `pomekit logs metro`, `pomekit logs build` |
-| List available SDKs | `pomekit platforms` |
-| Remove reusable build outputs | `pomekit gc --all` |
+| A new SwiftUI app | `pomekit new Hello && cd Hello`, then `pomekit run` |
+| An Xcode project or a Swift package app | `pomekit run` in its folder, `pomekit test` for its iOS tests |
+| Expo or React Native | `pomekit run` in the app's package. Add `--release` to run without Metro. |
+| A Swift package without an app | `pomekit swift test`, which runs on Linux without a phone |
 
-Each phone has private processes, app state and loopback. Phones exit after 30 minutes without commands by default. Memory pressure can end one sooner. Agents sharing a cache must trust one another and the code they build.
+Then `pomekit see` reads the screen, `pomekit view` opens it in your browser and `pomekit record flow.mp4 5` films five seconds. The rest is in [commands and settings](docs/commands.md), and Swift coverage, debugging and other Apple platforms are in [workflows](docs/workflows.md).
 
-## x86Sim MCP
+## Let an agent drive the phone
 
-Register a local stdio server named `x86sim` with the absolute path from `command -v pomekit` and the single argument `mcp`. In T3 Code use the environment's MCP server settings. Leave eager startup off. The [iOS skill](skills/ios/SKILL.md) covers device selection and interaction. Ask the agent explicitly to use x86Sim through MCP when its host defaults to the Device panel.
+An agent with a shell can use the same commands, and the [iOS skill](skills/ios/SKILL.md) teaches it how. For an agent that works through MCP, register `pomekit mcp` as a local server and run `pomekit prepare` in the app's folder. It prints the phone's ID, and every tap, screenshot and recording names that ID, so a call can't land on another agent's phone by mistake. [Set up MCP](docs/mcp.md)
 
-Run `pomekit prepare` in the app directory. It accepts the same flags as `run` and stops after installation. For a phone without an app, use `pomekit up --mcp`. Use the returned `phone` and `bundle_id` with `app_launch`, then pass the same `phone` to `snapshot`, `tap`, `expect` or `screenshot`. The ID expires with that boot. Use the separate `name` with `pomekit -p NAME view` for a loopback browser viewer or `pomekit -p NAME down` to discard the phone. T3's Device panel is independent.
+## What is separate and what is shared
 
-With `T3CODE_THREAD_ID` set, both preparation commands default to a separate phone per thread and checkout. Explicit `-p NAME` or `POMEKIT_PHONE` takes precedence. Other clients sharing a checkout should choose distinct names. MCP discovery starts no phones. See [how calls are routed](docs/architecture.md#routing-mcp-calls) and [the two-phone test](tests/mcp_e2e.py).
-
-### Screen recording over MCP
-
-Call `sim_record_video` with the same `phone` as your other actions. For a five-second clip pass `secs=5`. To record an interaction, use `action=start` with an optional `max_secs` (default 300), perform the actions, then use `action=stop`. Check progress with `action=status`. Send these as separate calls outside `batch`.
-
-The result gives an absolute host path. Copy the finished MP4 within 24 hours if you want to keep it. The default is native-resolution H.264 with the screen's actual timestamps. A static screen produces few frames. See [checking motion](bench/README.md#recorded-motion) to measure fresh updates during scrolling.
-
-## Configuration
-
-`pomekit config` prints effective values. Set an absolute data path before installing if the default `~/.local/share/pomekit` is unsuitable. Environment variables override the optional `~/.config/pomekit/config.toml` file. `POMEKIT_CONFIG` selects a different file.
-
-```toml
-builds = 2
-jobs = 8
-idle = 1800
-network = "bridge"
+```mermaid
+flowchart LR
+  A[Worktree A] --> MA[Metro A] --> PA[iPhone A]
+  B[Worktree B] --> MB[Metro B] --> PB[iPhone B]
+  A --> N[Shared native build]
+  B --> N
+  N --> PA
+  N --> PB
 ```
 
-| Variable | Purpose |
-|---|---|
-| `POMEKIT_HOME` | Data directory, also configurable as `home` |
-| `POMEKIT_BUILDS`, `POMEKIT_JOBS` | Simultaneous builds and jobs per native build. Use consistent values across agents. |
-| `POMEKIT_IDLE`, `POMEKIT_NETWORK` | Seconds before idle exit and phone network mode, either `bridge` or `none` |
-| `POMEKIT_PHONE` | Phone selector for one shell, also available as `-p NAME` |
-| `POMEKIT_DOWNLOADS` | Optional separate disk for the resumable runtime archive during setup |
-| `POMEKIT_BIN` | Directory for the installer’s command link |
+This is an Expo app whose two worktrees have the same native code. Metro is the server that sends each phone its JavaScript. If the native code differs, each worktree gets its own build. Every phone is a container, and inside it [x86Sim](https://github.com/x86sim/x86sim) runs Apple's iOS simulator. The app builder, the debugger and the taps are x86Sim's too, so if you don't need separate phones you can use it directly.
 
-## How it works
+The separation prevents accidents between agents you trust. It is not a security boundary: they share build caches, and a project's build scripts run with access to them. [Read the architecture](docs/architecture.md)
 
-The [architecture](docs/architecture.md) explains the toolchain, isolation and cache limits. The [benchmarks](bench/README.md) cover concurrency, input, full-resolution motion and failure cases. The iPhone 17 Pro is the runtime target. Desktop apps, Xcode’s GUI, device services, App Store signing and distribution need separate validation or other infrastructure.
+## How many phones fit
 
-PomeKit uses [x86Sim](https://github.com/x86sim/x86sim) and [these projects](docs/credits.md). Its own code and documents use the [PolyForm Noncommercial License 1.0.0](LICENSE). See [contributing](.github/CONTRIBUTING.md) and the [disclaimer](DISCLAIMER.md).
+Measured with an app that scrolls constantly at full resolution, on a 20-core Intel Core Ultra 7 265 with integrated graphics and 61 GB of memory:
+
+| Phones | Memory per phone | New frames per second | Tap to screen |
+|---:|---:|---:|---:|
+| 1 | 1.8 GB | 59 | 32 ms |
+| 2 | 1.9 GB | 60 | 42 ms |
+| 4 | 2.0 GB | 54 | 63 ms |
+
+Other work was running on the computer, so treat these as a guide. In an earlier test eight phones dropped to about 31 frames per second, and a longer run lost one to memory pressure. PomeKit refuses to start another phone when less than about 8 GB is available, and `pomekit ls` shows how many more fit. [See the benchmarks](bench/README.md)
+
+## What it can't do
+
+- It simulates one model, the iPhone 17 Pro. It doesn't run Mac apps or Xcode's own interface.
+- It doesn't sign apps, install them on a real iPhone or upload them to the App Store. [What to use instead](docs/workflows.md#signing-and-distribution)
+- Push from Apple's servers, iCloud, Apple Pay, purchases, the camera and Bluetooth need a real iPhone, and so does judging how fast an app really is.
+- Widgets and Live Activities are off to save memory. `pomekit run --full` asks for them, but check that yours behave.
+- Fast Refresh can leave a native tab showing the old text. `pomekit relaunch` opens the app again.
+- Xcode projects with custom build phases or unusual plugins may need extra work.
+
+## License
+
+PomeKit's own code is free for noncommercial use under the [PolyForm Noncommercial License](LICENSE). It includes no Apple software and is not affiliated with Apple. It stands on [x86Sim and other open projects](docs/credits.md). Ideas, bug reports and pull requests are [welcome](.github/CONTRIBUTING.md).
