@@ -15,6 +15,7 @@ Read the [architecture](docs/architecture.md) before changing isolation, caching
 | `setup.py` | what `pomekit setup` runs |
 | `image/` | images, simulator supervisor, compiler driver, build script and seccomp profile |
 | `bench/` | `fleet.py` (how many iPhones, how well), `frames.py` (frames of one), GlassBench (the load) |
+| `docs/images/` | README pictures. `hero.svg` is drawn by `python3 docs/images/hero.py` |
 | `tests/` | `python3 -m unittest discover tests` (no container, no SDK), `e2e.py` (the real thing) |
 
 ## Rules that keep it good
